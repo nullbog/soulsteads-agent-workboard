@@ -1365,13 +1365,62 @@ function issueLabelEditor(existing = []) {
 function readIssueLabels(form) {
   return issueLabelReaders.get(form.querySelector("[data-issue-label-editor]"))();
 }
-function splitLines(value) {
-  return value.split(/\r?\n/).map((part) => part.trim()).filter(Boolean);
-}
 function priorityOptions(selected) {
   return ["low", "medium", "high", "critical"].map((value) =>
     h("option", { value, selected: value === selected }, value[0].toUpperCase() + value.slice(1)),
   );
+}
+const issueCriteriaReaders = new WeakMap();
+function acceptanceCriteriaEditor(existing = []) {
+  const list = h("div", { className: "management-form" });
+  const fields = [];
+  const add = h("button", { type: "button", className: "management-secondary", onClick: () => appendCriterion() }, "Add criterion");
+  const fieldset = h("fieldset", { className: "management-field", "data-issue-criteria-editor": "" },
+    h("legend", {}, "Acceptance criteria"), list, add);
+
+  function changed() {
+    fields.forEach(({ label, remove }, index) => {
+      label.textContent = `Criterion ${index + 1}`;
+      remove.setAttribute("aria-label", `Remove criterion ${index + 1}`);
+    });
+    fieldset.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function appendCriterion(original, interactive = true) {
+    const label = h("span", {}, `Criterion ${fields.length + 1}`);
+    const input = h("textarea", { rows: 3 });
+    input.value = original ?? "";
+    const initial = input.value;
+    const remove = h("button", {
+      type: "button", className: "management-secondary", "aria-label": `Remove criterion ${fields.length + 1}`,
+      onClick: () => {
+        const index = fields.findIndex(entry => entry.row === row);
+        fields.splice(index, 1);
+        row.remove();
+        changed();
+        (fields[index]?.input ?? fields.at(-1)?.input ?? add).focus();
+      },
+    }, "Remove");
+    const row = h("div", { className: "management-field" }, h("label", { className: "management-field" }, label, input), remove);
+    fields.push({ row, label, input, remove, original, initial });
+    list.append(row);
+    if (interactive) {
+      changed();
+      input.focus();
+    }
+  }
+
+  if (existing.length) existing.forEach(value => appendCriterion(value, false));
+  else appendCriterion(undefined, false);
+  issueCriteriaReaders.set(fieldset, () => fields.flatMap(({ input, original, initial }) => {
+    if (original !== undefined && input.value === initial) return [original];
+    return input.value.trim() ? [input.value] : [];
+  }));
+  return fieldset;
+}
+
+function readAcceptanceCriteria(form) {
+  return issueCriteriaReaders.get(form.querySelector("[data-issue-criteria-editor]"))();
 }
 function issueEditForm(issue) {
   const canEditSprint = snapshot?.project === issue.project;
@@ -1413,7 +1462,7 @@ function issueEditForm(issue) {
           };
           update("title", formValue(form, "title"), issue.title.trim());
           update("description", form.elements.namedItem("description").value, issue.description.replace(/\r\n?/g, "\n"));
-          update("acceptance_criteria", splitLines(form.elements.namedItem("acceptance_criteria").value), splitLines(issue.acceptance_criteria.join("\n")));
+          update("acceptance_criteria", readAcceptanceCriteria(form), issue.acceptance_criteria);
           update("priority", formValue(form, "priority"), issue.priority);
           update("labels", readIssueLabels(form), issue.labels);
           optional("estimate", estimateText ? Number(estimateText) : null);
@@ -1431,7 +1480,7 @@ function issueEditForm(issue) {
       field("title", "Title", issue.title, "text", { required: true, maxlength: 300, "aria-label": "Title" }),
       textarea("description", "Description", issue.description, 4),
       managementField("Priority", h("select", { name: "priority", "aria-label": "Priority" }, ...priorityOptions(issue.priority))),
-      textarea("acceptance_criteria", "Acceptance criteria (one per line)", (issue.acceptance_criteria || []).join("\n")),
+      acceptanceCriteriaEditor(issue.acceptance_criteria),
       issueLabelEditor(issue.labels),
       h(
         "div",
@@ -1658,6 +1707,7 @@ function openCreateIssue() {
   if (!canCreateIssue()) return;
   const form = $("#create-issue-form");
   form.reset();
+  $("#create-issue-criteria").replaceChildren(acceptanceCriteriaEditor());
   delete form.dataset.dirty;
   populateCreateIssueOptions();
   $("#create-issue-labels").replaceChildren(issueLabelEditor());
@@ -1675,7 +1725,7 @@ function createIssueFormSubmit(event) {
     kind: formValue(form, "kind"),
     title: formValue(form, "title"),
     description: form.elements.namedItem("description").value,
-    acceptance_criteria: splitLines(form.elements.namedItem("acceptance_criteria").value),
+    acceptance_criteria: readAcceptanceCriteria(form),
     assignee: formValue(form, "assignee") || null,
     parent: formValue(form, "parent") || null,
     sprint: formValue(form, "sprint") || null,
