@@ -58,6 +58,7 @@ let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
 let authVersion = 0;
 let selectedProject = params.get("project") || "";
+let selectedSprint = params.get("sprint") || "";
 let view = ["board", "agents", "activity", "planning"].includes(params.get("view"))
   ? params.get("view")
   : "board";
@@ -213,6 +214,7 @@ function updateUrl() {
   const url = new URL(location.href);
   url.search = "";
   if (selectedProject) url.searchParams.set("project", selectedProject);
+  if (selectedSprint) url.searchParams.set("sprint", selectedSprint);
   if (view !== "board") url.searchParams.set("view", view);
   if (detailKey) url.searchParams.set("issue", detailKey);
   history.replaceState(null, "", url);
@@ -550,11 +552,13 @@ function updateSelectors() {
     ],
     "All agents",
   );
-  replaceOptions(
-    $("#sprint"),
-    snapshot.sprints.map((s) => [s.id, `${s.name} · ${s.state}`]),
-    "All sprints",
-  );
+  const sprintFilter = $("#sprint");
+  const sprintOptions = snapshot.sprints.map((s) => [s.id, `${s.name} · ${s.state}`]);
+  replaceOptions(sprintFilter, sprintOptions, "All sprints");
+  if (selectedSprint && !hasSelectedSprint()) {
+    sprintFilter.append(h("option", { value: selectedSprint, "data-unavailable": "" }, "Unavailable sprint"));
+  }
+  sprintFilter.value = selectedSprint;
   $("#breadcrumb").textContent =
     snapshot.projects.find((p) => p.key === selectedProject)?.name ||
     "All work";
@@ -708,6 +712,17 @@ async function refresh(initial = null) {
     }
   }
 }
+function hasSelectedSprint() {
+  return snapshot.sprints.some((sprint) => sprint.id === selectedSprint);
+}
+function setSprintFilter(id) {
+  selectedSprint = id;
+  const filter = $("#sprint");
+  const unavailable = filter.querySelector("[data-unavailable]");
+  if (unavailable && unavailable.value !== id) unavailable.remove();
+  filter.value = id;
+  updateUrl();
+}
 function filteredIssues() {
   const search = $("#search").value.trim().toLowerCase();
   const assignee = $("#assignee").value;
@@ -722,7 +737,7 @@ function filteredIssues() {
           ? !i.assignee
           : i.assignee === assignee)) &&
       (!$("#kind").value || i.kind === $("#kind").value) &&
-      (!$("#sprint").value || i.sprint === $("#sprint").value),
+      (!selectedSprint || i.sprint === selectedSprint),
   );
 }
 function isWorkingIssue(issue) {
@@ -876,7 +891,11 @@ function renderBoard() {
   const firstIssueActionFocused = document.activeElement?.id === "create-first-issue";
   $("#issue-count").textContent =
     `${items.length}${items.length !== snapshot.issues.length ? ` / ${snapshot.issues.length}` : ""}`;
-  if (!snapshot.issues.length) {
+  if (selectedSprint && !hasSelectedSprint()) {
+    $("#content").replaceChildren(
+      empty("Sprint unavailable", "This sprint is not available in the selected project. Choose another sprint or clear filters to show all issues."),
+    );
+  } else if (!snapshot.issues.length) {
     $("#content").replaceChildren(
       empty(
         "No issues yet",
@@ -953,7 +972,7 @@ function renderBoard() {
     $("#search").value ||
     $("#assignee").value ||
     $("#kind").value ||
-    $("#sprint").value
+    selectedSprint
   );
 }
 function updateAgentWorkload(workload, now) {
@@ -1301,7 +1320,7 @@ function renderPlanning() {
       sprint.goal ? h("p", { className: "prose" }, sprint.goal) : null,
       h("button", { className: "text-button", type: "button", onClick: () => {
         clearFilters();
-        $("#sprint").value = sprint.id;
+        setSprintFilter(sprint.id);
         setView("board");
         $("#main").focus();
       } }, "View issues in sprint"), form);
@@ -2207,9 +2226,10 @@ function openIssue(key, {fromBoardCard = false} = {}) {
   refreshDetail();
 }
 function clearFilters() {
-  ["search", "assignee", "kind", "sprint"].forEach((id) => {
+  ["search", "assignee", "kind"].forEach((id) => {
     $(`#${id}`).value = "";
   });
+  setSprintFilter("");
 }
 $("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2339,9 +2359,13 @@ $("#project").addEventListener("change", () => {
   const wait = () => (refreshing ? setTimeout(wait, 50) : refresh());
   wait();
 });
-["search", "assignee", "kind", "sprint"].forEach((id) =>
+["search", "assignee", "kind"].forEach((id) =>
   $(`#${id}`).addEventListener(id === "search" ? "input" : "change", render),
 );
+$("#sprint").addEventListener("change", (event) => {
+  setSprintFilter(event.target.value);
+  render();
+});
 $("#clear-filters").addEventListener("click", () => {
   clearFilters();
   render();

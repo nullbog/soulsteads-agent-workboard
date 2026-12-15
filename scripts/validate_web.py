@@ -1001,6 +1001,27 @@ def validate_project_planning(browser, origin, agent_key, cli):
         page.get_by_role("button", name="Projects & sprints", exact=True).click()
         expect(row.get_by_role("button", name="Complete sprint")).to_be_disabled()
         row.get_by_role("button", name="View issues in sprint").click()
+        sprint_link = page.url
+        sprint_filtered = page.get_by_label("Filter by sprint")
+        expect(sprint_filtered).to_have_value(assigned_sprint)
+        assert f"sprint={assigned_sprint}" in sprint_link
+        page.reload()
+        expect(sprint_filtered).to_have_value(assigned_sprint)
+        expect(page.get_by_role("button", name="Planned browser work")).to_be_visible()
+        with browser.new_context() as linked_context:
+            linked = linked_context.new_page()
+            linked.goto(sprint_link)
+            linked.get_by_label("Workboard key", exact=True).fill(agent_key)
+            linked.get_by_role("button", name="Connect to workboard").click()
+            expect(linked.get_by_label("Filter by sprint")).to_have_value(assigned_sprint)
+            expect(linked.get_by_role("button", name="Planned browser work")).to_be_visible()
+            linked.goto(origin + "/?project=PLAN&sprint=unavailable-browser-sprint")
+            expect(linked.get_by_role("heading", name="Sprint unavailable")).to_be_visible()
+            expect(linked.locator(".issue-card")).to_have_count(0)
+            linked.get_by_role("button", name="Clear filters", exact=True).click()
+            expect(linked.get_by_label("Filter by sprint")).to_have_value("")
+            expect(linked.get_by_role("button", name="Planned browser work")).to_be_visible()
+            assert "sprint=" not in linked.url
         page.get_by_role("button", name="Planned browser work").click()
         issue = page.locator("#issue-dialog")
         issue.get_by_text("Edit issue", exact=True).click()
