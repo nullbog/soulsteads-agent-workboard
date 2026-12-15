@@ -310,7 +310,7 @@ filter, including the substring `text` match, and now also accepts `priority`.
 | Query | Meaning |
 | --- | --- |
 | `a b` | All words (implicit AND), matched in key, title, description, labels, acceptance criteria and comments |
-| `"a b"` | Phrase |
+| `"a b"` | Adjacent words in order; inflected word forms can match |
 | `a*` | Prefix |
 | `a OR b` | Alternatives; OR binds looser than the implicit AND, so `a b OR c` is `(a b) OR c` |
 | `-a`, `-"a b"` | Exclusion. Needs a positive word; cannot be combined with OR |
@@ -326,7 +326,10 @@ Limits: 1,000 bytes, 32 terms, no control characters. Errors are `invalid` with 
 message that names the problem. Every term is quoted before it reaches SQLite FTS5,
 so `AG-12`, `NEAR(`, `AND`, `col:x` and quotes are text, never operators. Text
 uses the `porter unicode61` tokenizer: case-insensitive,
-accent-folding and stemmed. Ranking is BM25 with weights key 10, title 10, labels 5,
+accent-folding and stemmed, including inside quotes. For example, `"packing slip"`
+can match `Pack slips`, but not `Slip packing` or `Packing delivery slip`. A
+quoted exclusion such as `inventory -"packing slip"` excludes both matching
+forms. Ranking is BM25 with weights key 10, title 10, labels 5,
 description 3, criteria 2, comments 1; the score returned is its negation so that higher
 is better. Ties fall back to board order.
 

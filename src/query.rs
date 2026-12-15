@@ -3,7 +3,7 @@
 //! ```text
 //! lease timeout              every word must match (title, description, labels,
 //!                            criteria, key or comments)
-//! "lease timeout"            an exact phrase
+//! "lease timeout"            adjacent words in order, matched by stem
 //! sched*                     any word starting with "sched"
 //! retry OR backoff           either one (OR must be upper case)
 //! -flaky  -"known issue"     exclude matches
