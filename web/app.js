@@ -1779,6 +1779,12 @@ function renderDetail() {
   $("#issue-dialog").scrollTop = scroll;
   updateLeases();
 }
+function focusedDetailEditor() {
+  const active = document.activeElement;
+  if (!active || !$("#detail-content").contains(active)) return false;
+  const editor = active.closest("form, .management-panel > summary");
+  return Boolean(editor && editor.dataset.saving !== "readback");
+}
 async function refreshDetail({ discardEdits = false } = {}) {
   const requested = detailKey;
   const version = detailVersion;
@@ -1793,7 +1799,7 @@ async function refreshDetail({ discardEdits = false } = {}) {
     const discard = discardEdits && draft === detailDraft;
     if (!discard && detailSignature === next) return;
     if ($("#detail-content form[data-saving='true']") ||
-        (!discard && $("#detail-content form[data-dirty]"))) {
+        (!discard && ($("#detail-content form[data-dirty]") || focusedDetailEditor()))) {
       $("#detail-stale").hidden = false;
       return;
     }
@@ -1990,6 +1996,17 @@ $("#detail-content").addEventListener("input", (event) => {
     detailDraft++;
     form.dataset.dirty = "true";
   }
+});
+$("#detail-content").addEventListener("focusout", () => {
+  const issue = detailKey;
+  const version = detailVersion;
+  // A move to another control in the same editor is not leaving it.
+  queueMicrotask(() => {
+    if (!issue || issue !== detailKey || version !== detailVersion || !issueDialog.open) return;
+    if ($("#detail-stale").hidden || focusedDetailEditor() ||
+        $("#detail-content form[data-dirty], #detail-content form[data-saving]")) return;
+    void refreshDetail();
+  });
 });
 $("#reload-issue").addEventListener("click", () => {
   if ($("#detail-content form[data-saving]")) return;

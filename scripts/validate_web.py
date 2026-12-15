@@ -444,6 +444,48 @@ def validate_viewer_is_read_only(browser, origin, viewer_key):
         context.close()
 
 
+def validate_live_comments_preserve_editor(browser, origin, agent_key, cli):
+    seed = cli({"op": "issue_create", "project": "AG", "kind": "task", "title": "Focused editor fixture"})
+    for width in (390, 1280):
+        context = browser.new_context(viewport={"width": width, "height": 844})
+        try:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.url) if request.method == "POST" else None)
+            page.goto(origin + "/?project=AG")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            page.get_by_role("button", name="Focused editor fixture").click()
+            issue = page.locator("#issue-dialog")
+            title = issue.get_by_label("Title", exact=True)
+            issue.get_by_text("Edit issue", exact=True).click()
+            title.focus()
+            original = title.element_handle()
+            comment = f"Comment while focused at {width}px"
+            cli({"op": "comment_add", "key": seed["key"], "body": comment}, "atlas")
+            expect(page.locator("#detail-stale")).to_be_visible()
+            expect(title).to_be_focused()
+            assert original.evaluate("(input) => input.isConnected && input === document.activeElement")
+            expect(title).to_have_value("Focused editor fixture")
+            close = issue.get_by_role("button", name="Close issue details", exact=True)
+            close.focus()
+            expect(issue.locator("#issue-comments").get_by_text(comment, exact=True)).to_be_visible()
+            expect(close).to_be_focused()
+
+            issue.get_by_text("Edit issue", exact=True).click()
+            title.fill("Unsubmitted editor text")
+            cli({"op": "comment_add", "key": seed["key"], "body": f"Comment while dirty at {width}px"}, "atlas")
+            expect(page.locator("#detail-stale")).to_be_visible()
+            expect(title).to_be_focused()
+            close.focus()
+            expect(title).to_have_value("Unsubmitted editor text")
+            expect(page.locator("#detail-stale")).to_be_visible()
+            assert cli({"op": "issue_get", "key": seed["key"]})["issue"]["title"] == "Focused editor fixture"
+            assert not writes
+        finally:
+            context.close()
+
+
 def validate_project_planning(browser, origin, agent_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -792,6 +834,7 @@ def validate(binary, screenshots, chromium):
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
+                validate_live_comments_preserve_editor(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
                 browser.close()
