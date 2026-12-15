@@ -311,7 +311,7 @@ filter, including the substring `text` match, and now also accepts `priority`.
 | --- | --- |
 | `a b` | All words (implicit AND), matched in key, title, description, labels, acceptance criteria and comments |
 | `"a b"` | Adjacent words in order; inflected word forms can match |
-| `a*` | Prefix |
+| `a*` | Prefix on stemmed words, not their original spelling |
 | `a OR b` | Alternatives; OR binds looser than the implicit AND, so `a b OR c` is `(a b) OR c` |
 | `-a`, `-"a b"` | Exclusion. Needs a positive word; cannot be combined with OR |
 | `project:` `kind:` `state:` `priority:` `assignee:` `label:` `sprint:` `parent:` | At most one of each. `assignee:none` means unassigned |
@@ -329,6 +329,11 @@ quoted exclusion such as `inventory -"packing slip"` excludes both matching
 forms. Ranking is BM25 with weights key 10, title 10, labels 5,
 description 3, criteria 2, comments 1; the score returned is its negation so that higher
 is better. Ties fall back to board order.
+
+The trailing `*` matches a prefix after the tokenizer stems the search term
+and the indexed words. For example, `running*` and `run*` can both match
+`Running`, `Runningmate`, `Run`, and `Runner`. Without the star, `running`
+matches `Running` and `Run` in that example, but not `Runningmate` or `Runner`.
 
 **Board order** is priority (critical first), then creation time, then the number in the
 key, with creation order breaking any remaining tie.

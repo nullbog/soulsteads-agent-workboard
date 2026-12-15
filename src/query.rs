@@ -4,7 +4,7 @@
 //! lease timeout              every word must match (title, description, labels,
 //!                            criteria, key or comments)
 //! "lease timeout"            adjacent words in order, matched by stem
-//! sched*                     any word starting with "sched"
+//! sched*                     prefix of a stemmed word, not its original spelling
 //! retry OR backoff           either one (OR must be upper case)
 //! -flaky  -"known issue"     exclude matches
 //! state:ready kind:bug       structured filters, combined with AND
