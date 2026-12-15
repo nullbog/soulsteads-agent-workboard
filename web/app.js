@@ -1659,21 +1659,31 @@ function issueAssignmentForm(issue) {
         event.preventDefault();
         const form = event.currentTarget;
         const assignee = formValue(form, "assignee") || null;
-        if (assignee === issue.assignee) {
+        const unchangedAssignee = assignee === issue.assignee;
+        const requeue = unchangedAssignee && Boolean(issue.lease || issue.state === "in_review");
+        if (unchangedAssignee && !requeue) {
           setManagementStatus(form, "Choose a different assignee to change the assignment.");
           return;
         }
-        if ((issue.lease || (issue.submission && !["done", "canceled"].includes(issue.state))) &&
+        if (requeue) {
+          const consequence = issue.lease
+            ? "This revokes the current claim."
+            : "This clears the current submission and review. Previous records remain in issue history.";
+          if (!confirm(`Return ${issue.key} to Ready without changing its assignee? ${consequence}`)) return;
+        } else if ((issue.lease || (issue.submission && !["done", "canceled"].includes(issue.state))) &&
             !confirm("Change the assignment? This can revoke a claim or clear review evidence.")) return;
         submitManagementCommand(
           form,
           { op: "issue_assign", key: issue.key, expected_revision: issue.revision, assignee },
-          "Assignment saved.",
+          requeue ? "Issue returned to Ready; assignee unchanged." : "Assignment saved.",
         );
       },
     },
     h("h4", {}, "Assignment"),
     managementField("Assignee", h("select", { name: "assignee", "aria-label": "Assignee" }, ...options)),
+    issue.lease || issue.state === "in_review"
+      ? h("p", { className: "management-hint" }, "Keep the same assignee to return this issue to Ready after confirmation.")
+      : null,
     h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
     h("div", { className: "management-actions" }, h("button", { type: "submit", className: "management-secondary" }, "Save assignment")),
   );

@@ -387,6 +387,73 @@ def validate_multiline_criteria(browser, origin, agent_key, cli):
         context.close()
 
 
+def validate_requeue_unchanged_assignment(browser, origin, agent_key, cli):
+    for width, project in ((390, "REQUEUEMOBILE"), (1280, "REQUEUEDESKTOP")):
+        cli({"op": "project_create", "key": project, "name": "Assignment requeue fixture"})
+        work = {}
+        for variant in ("leased", "review", "ready"):
+            issue = cli({"op": "issue_create", "project": project, "kind": "task",
+                         "title": f"Requeue {variant} fixture", "assignee": "atlas"})
+            key = issue["key"]
+            issue = cli({"op": "issue_transition", "key": key,
+                         "expected_revision": issue["revision"], "state": "ready"})
+            if variant == "leased":
+                assert cli({"op": "issue_claim", "project": project, "key": key}, "atlas")["claimed"]["key"] == key
+            elif variant == "review":
+                issue = cli({"op": "issue_transition", "key": key,
+                             "expected_revision": issue["revision"], "state": "in_progress"}, "atlas")
+                issue = cli({"op": "issue_submit", "key": key, "expected_revision": issue["revision"],
+                             "summary": "Fixture submission", "evidence": [{"reference": "fixture:handoff", "summary": "Work notes"}]}, "atlas")
+                cli({"op": "issue_review", "key": key, "expected_revision": issue["revision"],
+                     "submission_id": issue["submission"]["id"], "approved": False,
+                     "note": "Keep this verification in history"})
+            work[variant] = cli({"op": "issue_get", "key": key})["issue"]
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.post_data_json)
+                    if request.method == "POST" and request.url.endswith("/api/commands") else None)
+            page.goto(origin + "/?project=" + project)
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            for variant, before in work.items():
+                key = before["key"]
+                page.get_by_role("button", name=f"{key}: {before['title']}", exact=True).click()
+                dialog = page.locator("#issue-dialog")
+                save = dialog.get_by_role("button", name="Save assignment")
+                expect(dialog.get_by_label("Assignee", exact=True)).to_have_value("atlas")
+                if variant == "ready":
+                    save.click()
+                    expect(dialog.get_by_text("Choose a different assignee to change the assignment.")).to_be_visible()
+                    assert not any(command["key"] == key for command in writes)
+                else:
+                    messages = []
+                    def confirm_requeue(prompt, accepted):
+                        messages.append(prompt.message)
+                        prompt.accept() if accepted else prompt.dismiss()
+                    page.once("dialog", lambda prompt: confirm_requeue(prompt, False))
+                    save.click()
+                    assert len(messages) == 1 and "without changing its assignee" in messages[0]
+                    assert ("revokes the current claim" if variant == "leased" else "clears the current submission and review") in messages[0]
+                    assert cli({"op": "issue_get", "key": key})["issue"] == before
+                    assert not any(command["key"] == key for command in writes)
+                    page.once("dialog", lambda prompt: confirm_requeue(prompt, True))
+                    with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as changed:
+                        save.click()
+                    assert changed.value.ok
+                    stored = cli({"op": "issue_get", "key": key})["issue"]
+                    assert stored["state"] == "ready" and stored["assignee"] == "atlas"
+                    assert stored["revision"] == before["revision"] + 1
+                    assert stored["lease"] is None and stored["submission"] is None and stored["review"] is None
+                    assert [c for c in writes if c["key"] == key] == [{
+                        "op": "issue_assign", "key": key, "expected_revision": before["revision"], "assignee": "atlas",
+                    }]
+                    claim = cli({"op": "issue_claim", "project": project, "key": key}, "atlas")
+                    assert claim["claimed"]["key"] == key
+                dialog.get_by_role("button", name="Close issue details").click()
+                expect(dialog).not_to_be_visible()
+
+
 def validate_issue_management(browser, origin, agent_key, worker_key, related_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -1240,6 +1307,7 @@ def validate(binary, screenshots, chromium):
                 validate_literal_labels(browser, origin, management_key["api_key"], cli)
                 validate_max_length_labels(browser, origin, management_key["api_key"], cli)
                 validate_multiline_criteria(browser, origin, management_key["api_key"], cli)
+                validate_requeue_unchanged_assignment(browser, origin, management_key["api_key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
                 validate_live_comments_preserve_editor(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
