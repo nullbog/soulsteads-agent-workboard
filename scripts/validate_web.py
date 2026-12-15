@@ -48,6 +48,63 @@ def contrast_ratio(foreground: str, background: str) -> float:
     return (light + 0.05) / (dark + 0.05)
 
 
+def validate_assignee_filter_values(browser, origin, agent_key, cli):
+    project = "FILTER"
+    cli({"op": "agent_register", "id": "__unassigned", "name": "QA Receiving Desk"})
+    cli({"op": "agent_register", "id": "filter-worker", "name": "Normal filter worker"})
+    cli({"op": "project_create", "key": project, "name": "Assignee filter controls"})
+    assigned = cli({"op": "issue_create", "project": project, "kind": "task",
+                    "title": "Receiving desk work", "assignee": "__unassigned"})["key"]
+    unassigned = cli({"op": "issue_create", "project": project, "kind": "task",
+                      "title": "No assigned agent"})["key"]
+    normal = [
+        cli({"op": "issue_create", "project": project, "kind": "task",
+             "title": f"Worker control {index}", "assignee": "filter-worker"})["key"]
+        for index in range(7)
+    ]
+    keys = [assigned, unassigned, *normal]
+    snapshot = lambda: [cli({"op": "issue_get", "key": key})["issue"] for key in keys]
+    before = snapshot()
+    direct = cli({"op": "issue_list", "filter": {"project": project, "assignee": "__unassigned"}})
+    assert [issue["key"] for issue in direct["items"]] == [assigned]
+
+    for width in (390, 1280):
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.url)
+                    if request.method == "POST" and request.url.endswith("/api/commands") else None)
+            page.goto(f"{origin}/?project={project}")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+
+            def shows(expected):
+                expect(page.locator(".issue-card")).to_have_count(len(expected))
+                for key in expected:
+                    expect(page.get_by_role("button", name=f"{key}:", exact=False)).to_be_visible()
+
+            shows(keys)
+            board_url = page.url
+            select = page.get_by_label("Filter by agent")
+            for label, expected in (
+                ("QA Receiving Desk", [assigned]),
+                ("Unassigned", [unassigned]),
+                ("Normal filter worker", normal),
+                ("All agents", keys),
+            ):
+                select.select_option(label=label)
+                expect(select.locator("option:checked")).to_have_text(label)
+                shows(expected)
+                assert page.url == board_url
+            page.locator('[data-view="agents"]').click()
+            worker = page.locator(".agent-card").filter(has_text="Normal filter worker")
+            worker.get_by_role("button", name="View all 7 open issues").click()
+            expect(select.locator("option:checked")).to_have_text("Normal filter worker")
+            shows(normal)
+            assert not writes, writes
+    assert snapshot() == before
+
+
 def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -789,6 +846,7 @@ def validate(binary, screenshots, chromium):
                 validate_activity_sign_in(browser, origin, activity_key, issue_keys)
                 management_key = cli({"op": "api_key_create", "agent": "coordinator", "label": "Browser management fixture"})
                 worker_key = cli({"op": "api_key_create", "agent": "atlas", "label": "Browser work submission fixture"})
+                validate_assignee_filter_values(browser, origin, management_key["api_key"], cli)
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)

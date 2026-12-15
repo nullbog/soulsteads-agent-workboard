@@ -1,6 +1,8 @@
 "use strict";
 
 const $ = (selector) => document.querySelector(selector);
+// Local-only select value. Agent IDs cannot contain a colon.
+const unassignedFilterValue = ":unassigned";
 const states = [
   "backlog",
   "ready",
@@ -499,7 +501,7 @@ function updateSelectors() {
   replaceOptions(
     $("#assignee"),
     [
-      ["__unassigned", "Unassigned"],
+      [unassignedFilterValue, "Unassigned"],
       ...snapshot.agents.map((a) => [
         a.id,
         a.name + (a.active ? "" : " (inactive)"),
@@ -665,7 +667,7 @@ function filteredIssues() {
           .toLowerCase()
           .includes(search)) &&
       (!assignee ||
-        (assignee === "__unassigned"
+        (assignee === unassignedFilterValue
           ? !i.assignee
           : i.assignee === assignee)) &&
       (!$("#kind").value || i.kind === $("#kind").value) &&
