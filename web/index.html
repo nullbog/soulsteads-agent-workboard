@@ -94,9 +94,11 @@
             ><input
               id="search"
               type="search"
-              placeholder="Search issues, keys, or labels…"
+              placeholder="Filter issues on this board…"
               aria-label="Search issues"
+              aria-describedby="board-search-scope"
           /></label>
+          <span id="board-search-scope" hidden>Filters issue keys, titles, descriptions, labels, and acceptance criteria in this project. Comments are not searched.</span>
           <div class="filter-group">
             <select id="assignee" aria-label="Filter by agent">
               <option value="">All agents</option>
