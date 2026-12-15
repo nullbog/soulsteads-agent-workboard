@@ -291,8 +291,9 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | `is:actionable` | Ready to start: ready, not an epic, unblocked, and with an open parent if it has one. |
 
 Each result has the `issue`, a `score` (higher is better), and a `snippet` with the
-matched words in `[brackets]`. A match in the title outranks one in the description,
-which outranks one in a comment. Results page with `offset` and `limit`, and report
+matched words in `[brackets]`. Title matches are weighted more heavily than description or comment matches.
+BM25 also considers term frequency and the amount of indexed text in each issue,
+so a description match can still rank above a title match. Results page with `offset` and `limit`, and report
 `total` and `next_offset` as `issue_list` does. A mistake is reported, not ignored: an
 unknown filter such as `statee:ready` is an error that lists the valid ones, and
 `"error:timeout"` in quotes searches for that text. User text is never passed to the

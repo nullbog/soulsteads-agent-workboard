@@ -328,7 +328,10 @@ can match `Pack slips`, but not `Slip packing` or `Packing delivery slip`. A
 quoted exclusion such as `inventory -"packing slip"` excludes both matching
 forms. Ranking is BM25 with weights key 10, title 10, labels 5,
 description 3, criteria 2, comments 1; the score returned is its negation so that higher
-is better. Ties fall back to board order.
+is better. Weights express a preference, not a fixed field order. BM25 also
+accounts for term frequency and the length of indexed issue text. A description
+match can outrank a title match, even after only unrelated text changes. Ties
+fall back to board order.
 
 The trailing `*` matches a prefix after the tokenizer stems the search term
 and the indexed words. For example, `running*` and `run*` can both match
