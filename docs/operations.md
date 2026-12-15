@@ -322,6 +322,8 @@ filter, including the substring `text` match, and now also accepts `priority`.
 
 Use `project:SHIP is:actionable is:unassigned` to find work in `SHIP` that is both ready to start and has no assignee.
 
+Quote an assignee ID to treat it literally, e.g. `assignee:"unassigned"` for an agent with that ID. The unquoted `assignee:none` and `is:unassigned` still find work with no assignee.
+
 Quote a filter value containing spaces, and double a literal quote inside that value, for example `label:"triage ""urgent"" queue"`.
 
 Qualifier names and enum values are case-insensitive. Project keys are case-sensitive:

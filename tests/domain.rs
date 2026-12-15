@@ -475,3 +475,30 @@ fn exact_label_filters_support_quoted_words_inside_spaces() {
         1
     );
 }
+
+#[test]
+fn quoted_assignee_identifiers_do_not_select_unowned_issues() {
+    let mut f = Fixture::new();
+    for id in ["unassigned", "none"] {
+        f.as_actor(id, json!({"op":"agent_register","id":id,"name":id}))
+            .unwrap();
+        f.run(json!({"op":"issue_create","project":"AG","kind":"task","title":"Inventory entry","assignee":id}));
+    }
+    f.run(json!({"op":"issue_create","project":"AG","kind":"task","title":"Inventory entry"}));
+    for (query, key) in [
+        (r#"inventory assignee:"unassigned""#, "AG-1"),
+        (r#"inventory assignee:"none""#, "AG-2"),
+        ("inventory assignee:none", "AG-3"),
+        ("inventory assignee:unassigned", "AG-3"),
+        ("inventory is:unassigned", "AG-3"),
+    ] {
+        let result = f.run(json!({"op":"issue_search","query":query}));
+        assert_eq!(result["total"], 1);
+        assert!(result.to_string().contains(key), "{query}: {result}");
+    }
+    f.run(json!({"op":"filter_save","name":"receiving-inventory","query":r#"inventory assignee:"unassigned""#}));
+    f.store = Store::open(f.dir.path().join("test.sqlite3")).unwrap();
+    let result = f.run(json!({"op":"issue_search","saved":"receiving-inventory"}));
+    assert_eq!(result["total"], 1);
+    assert!(result.to_string().contains("AG-1"), "{result}");
+}

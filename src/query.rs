@@ -48,6 +48,7 @@ enum Token {
     Qualifier {
         name: String,
         value: String,
+        quoted: bool,
     },
 }
 
@@ -110,7 +111,11 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
         }
         if let Some(value) = value {
             let name = bare.trim_end_matches(':').to_lowercase();
-            tokens.push(Token::Qualifier { name, value });
+            tokens.push(Token::Qualifier {
+                name,
+                value,
+                quoted: true,
+            });
         } else if let Some((name, value)) = bare.split_once(':').filter(|(n, _)| !n.is_empty()) {
             if negated {
                 return Err(err(format!(
@@ -120,6 +125,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             tokens.push(Token::Qualifier {
                 name: name.to_lowercase(),
                 value: value.to_owned(),
+                quoted: false,
             });
         } else if bare == "OR" && !negated {
             tokens.push(Token::Or);
@@ -194,7 +200,11 @@ pub fn parse(input: &str) -> Result<Parsed, String> {
 
     for token in tokens {
         match token {
-            Token::Qualifier { name, value } => {
+            Token::Qualifier {
+                name,
+                value,
+                quoted,
+            } => {
                 if value.is_empty() {
                     return Err(err(format!("{name}: needs a value")));
                 }
@@ -219,7 +229,7 @@ pub fn parse(input: &str) -> Result<Parsed, String> {
                         "priority",
                         choice("priority", &value, "critical, high, medium, low")?,
                     )?,
-                    "assignee" => once(&mut assignee, "assignee", value)?,
+                    "assignee" => once(&mut assignee, "assignee", (value, quoted))?,
                     "label" => once(&mut label, "label", value)?,
                     "sprint" => once(&mut sprint, "sprint", value)?,
                     "parent" => once(&mut parent, "parent", value)?,
@@ -292,9 +302,11 @@ pub fn parse(input: &str) -> Result<Parsed, String> {
     filter.label = label;
     filter.sprint = sprint;
     filter.parent = parent;
-    match assignee.as_deref() {
-        Some("none" | "unassigned") => filter.unassigned = true,
-        Some(_) => filter.assignee = assignee,
+    match assignee {
+        Some((value, false)) if matches!(value.as_str(), "none" | "unassigned") => {
+            filter.unassigned = true;
+        }
+        Some((value, _)) => filter.assignee = Some(value),
         None => {}
     }
     if filter.unassigned && filter.assignee.is_some() {

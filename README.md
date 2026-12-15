@@ -289,7 +289,7 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | `AG-12` | An issue key. |
 | `state:ready` `kind:bug` `priority:high` | Structured filters, combined with AND. Values are those of the JSON API; `in-progress` is accepted for `in_progress`. |
 | `project:AG` `sprint:ID` `parent:AG-1` `label:rust` | More filters. Quote a value with spaces: `label:"needs review"`. Double a literal quote inside: `label:"triage ""urgent"" queue"`. |
-| `assignee:forge` `assignee:none` | Owned by an agent, or unassigned. |
+| `assignee:forge` `assignee:none` | Owned by an agent, or unassigned. Quote a special-looking ID literally: `assignee:"unassigned"`. |
 | `is:actionable` | Ready to start: ready, not an epic, unblocked, and with an open parent if it has one. |
 
 Each result has the `issue`, a `score` (higher is better), and a `snippet` with the
