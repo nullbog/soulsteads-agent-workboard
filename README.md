@@ -283,7 +283,7 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | `"lease timeout"` | Adjacent words in order, matched by stem. Quoting does not turn off stemming. |
 | `sched*` | Prefix on stemmed words, not literal spelling. For example, `running*` can match `Run` and `Runner`. |
 | `retry OR backoff` | Either word (`OR` in capitals). |
-| `-flaky` `-"known issue"` | Exclude matches; needs at least one word to search for. |
+| `-flaky` `-"known issue"` | Exclude matches across all alternatives. Put a positive term immediately after `OR`; for example, `packing OR shipping -draft`. |
 | `AG-12` | An issue key. |
 | `state:ready` `kind:bug` `priority:high` | Structured filters, combined with AND. Values are those of the JSON API; `in-progress` is accepted for `in_progress`. |
 | `project:AG` `sprint:ID` `parent:AG-1` `label:rust` | More filters. Quote a value with spaces: `label:"needs review"`. |
