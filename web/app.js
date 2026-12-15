@@ -296,9 +296,15 @@ async function postCommand(command, credential, key) {
   return response.json();
 }
 function setManagementStatus(form, message, kind = "") {
-  const status = form.querySelector("[data-form-status]") ||
+  const sprint = form.dataset.sprintTransition;
+  // A live overview can replace sprint cards while their command is pending.
+  // The planning notice is outside that subtree and is cleared on context changes.
+  const status = sprint !== undefined ? $("#planning-status") : form.querySelector("[data-form-status]") ||
     (form.id === "create-issue-form" ? $("#create-issue-status") : null);
   if (!status) return;
+  setNotice(status, sprint === undefined ? message : `${sprint}: ${message}`, kind);
+}
+function setNotice(status, message, kind = "") {
   status.textContent = message;
   if (kind === "error") status.dataset.error = "true";
   else delete status.dataset.error;
@@ -391,7 +397,7 @@ function authPrompt(message = "") {
   issueActionNotice = "";
   if ($("#create-issue-dialog")?.open) $("#create-issue-dialog").close();
   $("#planning-tools").hidden = true;
-  $("#planning-status").textContent = "";
+  setNotice($("#planning-status"), "");
   for (const id of ["create-issue-form", "create-project-form", "create-sprint-form"]) {
     const form = $("#" + id);
     form.reset();
@@ -1176,17 +1182,15 @@ function renderPlanning() {
       next === "active" && active ? "Complete the active sprint first." : "";
     const form = writerAgent && next ? h("form", {
       className: "management-form",
+      "data-sprint-transition": sprint.name,
       onSubmit: (event) => {
         event.preventDefault();
         if (reason) return;
-        const notice = `${sprint.name}: ${labels[next]}.`;
         submitManagementCommand(event.currentTarget,
-          { op: "sprint_transition", id: sprint.id, state: next }, notice, null,
-          () => { $("#planning-status").textContent = notice; });
+          { op: "sprint_transition", id: sprint.id, state: next }, `${labels[next]}.`, null);
       },
     }, reason ? h("p", { className: "muted prose" }, reason) : null,
-      h("button", { type: "submit", className: "management-secondary", disabled: Boolean(reason) }, next === "active" ? "Start sprint" : "Complete sprint"),
-      h("p", { className: "management-status", "data-form-status": "", role: "status" })) : null;
+      h("button", { type: "submit", className: "management-secondary", disabled: Boolean(reason) }, next === "active" ? "Start sprint" : "Complete sprint")) : null;
     return h("article", { className: "management-panel", "aria-label": sprint.name },
       h("h3", {}, sprint.name), h("p", {}, labels[sprint.state]),
       h("p", { className: "muted prose" }, `${open} open ${open === 1 ? "issue" : "issues"}`),
@@ -2061,7 +2065,7 @@ $("#project").addEventListener("change", () => {
   syncManagementAccess();
   $("#create-sprint-form").reset();
   setManagementStatus($("#create-sprint-form"), "");
-  $("#planning-status").textContent = "";
+  setNotice($("#planning-status"), "");
   clearFilters();
   activityExtra = [];
   activityCursor = null;

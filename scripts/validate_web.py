@@ -592,6 +592,66 @@ def validate_project_planning(browser, origin, agent_key, cli):
         context.close()
 
 
+def validate_live_sprint_rejection(browser, origin, agent_key, cli):
+    sprint = cli({"op": "sprint_create", "project": "AG", "name": "Concurrent completion fixture"})
+    cli({"op": "sprint_transition", "id": sprint["id"], "state": "active"})
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(origin + "/?project=AG")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        page.get_by_role("button", name="Projects & sprints", exact=True).click()
+        card = page.get_by_role("article", name="Concurrent completion fixture")
+        complete = card.get_by_role("button", name="Complete sprint")
+        expect(complete).to_be_enabled()
+        original_form = card.locator("form").element_handle()
+        pending = []
+        posts = []
+
+        def hold_once(route):
+            assert route.request.post_data_json == {
+                "op": "sprint_transition", "id": sprint["id"], "state": "completed",
+            }
+            pending.append(route)
+
+        def record(request):
+            if request.method == "POST" and request.url.endswith("/api/commands"):
+                posts.append(request.post_data_json)
+
+        page.on("request", record)
+        page.route("**/api/commands", hold_once, times=1)
+        with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/commands")):
+            complete.click()
+        created = cli({"op": "issue_create", "project": "AG", "kind": "task",
+                       "title": "Concurrent issue blocks completion", "sprint": sprint["id"]}, "atlas")
+        expect(card.get_by_text("1 open issue", exact=True)).to_be_visible()
+        expect(complete).to_be_disabled()
+        assert not original_form.evaluate("(form) => form.isConnected")
+        assert len(pending) == 1
+        upstream = pending[0].fetch(max_redirects=0)
+        assert upstream.status == 409
+        error = "finish work or move open issues out of sprint before completing"
+        assert upstream.json()["error"]["message"] == error
+        pending[0].fulfill(response=upstream)
+        notice = page.locator("#planning-status")
+        expect(notice).to_have_text(f"Concurrent completion fixture: {error}")
+        expect(notice).to_have_attribute("data-error", "true")
+        assert len(posts) == 1
+        assert cli({"op": "issue_get", "key": created["key"]})["issue"]["sprint"] == sprint["id"]
+
+        cli({"op": "issue_update", "key": created["key"], "expected_revision": 1, "clear_sprint": True})
+        expect(card.get_by_text("0 open issues", exact=True)).to_be_visible()
+        complete.click()
+        expect(card.get_by_text("Completed", exact=True)).to_be_visible()
+        expect(notice).to_have_text("Concurrent completion fixture: Completed.")
+        assert len(posts) == 2
+        page.get_by_role("combobox", name="Project", exact=True).select_option("LAB")
+        expect(notice).to_be_empty()
+    finally:
+        context.close()
+
+
 def validate(binary, screenshots, chromium):
     with tempfile.TemporaryDirectory(prefix="workboard-web-") as temp:
         database = Path(temp) / "web.sqlite3"
@@ -867,6 +927,7 @@ def validate(binary, screenshots, chromium):
                 validate_multiline_criteria(browser, origin, management_key["api_key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
+                validate_live_sprint_rejection(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
                 validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
                 browser.close()
