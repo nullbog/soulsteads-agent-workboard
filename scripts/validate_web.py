@@ -192,12 +192,15 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         expect(dialog.get_by_role("combobox", name="Project", exact=True)).to_be_disabled()
         expect(dialog.get_by_role("combobox", name="Assignee", exact=True)).to_have_value("")
         title.fill("Browser-managed fixture")
+        dialog.get_by_label("Estimate", exact=True).fill("0.3")
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as written:
             dialog.get_by_role("button", name="Create issue", exact=True).click()
         assert written.value.ok, written.value.status
         key = written.value.json()["key"]
         expect(dialog).not_to_be_visible()
-        assert cli({"op": "issue_get", "key": key})["issue"]["title"] == "Browser-managed fixture"
+        stored = cli({"op": "issue_get", "key": key})["issue"]
+        assert stored["title"] == "Browser-managed fixture"
+        assert stored["estimate"] == 0.3
         page.get_by_role("button", name="Browser-managed fixture").click()
         issue = page.locator("#issue-dialog")
         issue.get_by_text("Edit issue", exact=True).click()
@@ -217,7 +220,9 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         issue.get_by_label("Title", exact=True).fill("Edited browser fixture")
         issue.get_by_role("button", name="Save changes").click()
         expect(issue.get_by_role("heading", name="Edited browser fixture")).to_be_visible()
-        assert cli({"op": "issue_get", "key": key})["issue"]["title"] == "Edited browser fixture"
+        stored = cli({"op": "issue_get", "key": key})["issue"]
+        assert stored["title"] == "Edited browser fixture"
+        assert stored["estimate"] == 0.3
         issue.get_by_label("Assignee", exact=True).select_option("atlas")
         issue.get_by_role("button", name="Save assignment").click()
         expect(issue.get_by_text("Assignment saved.")).to_be_visible()
