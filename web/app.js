@@ -1606,7 +1606,10 @@ function issueEditForm(issue) {
           const optional = (key, value) => {
             if (value !== (issue[key] ?? null)) changes[value === null ? `clear_${key}` : key] = value ?? true;
           };
-          update("title", formValue(form, "title"), issue.title.trim());
+          // A single-line input removes CR/LF before any user interaction. Compare
+          // its submitted value to that same projection, not the stored title.
+          const displayedTitle = issue.title.replace(/[\r\n]/g, "").trim();
+          update("title", formValue(form, "title"), displayedTitle);
           update("description", form.elements.namedItem("description").value, issue.description.replace(/\r\n?/g, "\n"));
           update("acceptance_criteria", readAcceptanceCriteria(form), issue.acceptance_criteria);
           update("priority", formValue(form, "priority"), issue.priority);

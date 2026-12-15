@@ -637,6 +637,43 @@ def validate_management_readback(browser, origin, agent_key, cli):
         expect(page.get_by_role("button", name="New issue")).to_be_visible(timeout=2500)
 
 
+def validate_unrelated_multiline_title_edit(browser, origin, agent_key, cli):
+    for width, separator in [(390, "\n"), (1280, "\r\n")]:
+        original = f"Warehouse handoff{separator}Review stock"
+        seed = cli({"op": "issue_create", "project": "AG", "kind": "task",
+                    "title": original, "description": "Original inventory note"})
+        key = seed["key"]
+        context = browser.new_context(viewport={"width": width, "height": 844})
+        try:
+            page = context.new_page()
+            page.goto(origin + "/?project=AG")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            page.get_by_role("button", name="Warehouse handoff", exact=False).filter(
+                has=page.get_by_text(key, exact=True)
+            ).click()
+            issue = page.locator("#issue-dialog")
+            issue.get_by_text("Edit issue", exact=True).click()
+            expect(issue.get_by_label("Title", exact=True)).to_have_value("Warehouse handoffReview stock")
+            if width == 390:
+                issue.locator('textarea[name="description"]').fill("Updated inventory note")
+            else:
+                issue.get_by_label("Priority", exact=True).select_option("high")
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as response:
+                issue.get_by_role("button", name="Save changes").click()
+            assert response.value.ok, response.value.status
+            assert "title" not in response.value.request.post_data_json
+            stored = cli({"op": "issue_get", "key": key})["issue"]
+            assert stored["title"] == original
+            assert stored["revision"] == 2
+            if width == 390:
+                assert stored["description"] == "Updated inventory note"
+            else:
+                assert stored["priority"] == "high"
+        finally:
+            context.close()
+
+
 def validate_viewer_is_read_only(browser, origin, viewer_key):
     context = browser.new_context(viewport={"width": 1440, "height": 1000})
     try:
@@ -1211,6 +1248,7 @@ def validate(binary, screenshots, chromium):
                 validate_viewer_is_read_only(browser, origin, viewer_key)
                 validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
                 validate_review_card_outcomes(browser, origin, management_key["api_key"], cli)
+                validate_unrelated_multiline_title_edit(browser, origin, management_key["api_key"], cli)
                 browser.close()
             print("PASS: Chromium desktop and mobile Workboard; project and sprint planning, issue creation and editing, stale revision rejection and live drafts, relationships, assignment, comments, worker submission and independent review, board and activity access, keyboard, layout, and sign-out")
         finally:
