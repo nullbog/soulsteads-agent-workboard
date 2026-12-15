@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright, expect
+from validate_issue_return_focus import validate_issue_return_focus
 
 
 def contrast_ratio(foreground: str, background: str) -> float:
@@ -864,3 +865,4 @@ if __name__ == "__main__":
     if args.install_browser:
         subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"] + (["--with-deps"] if args.with_deps else []), check=True)
     validate(Path(args.binary).resolve(strict=True), args.screenshots, args.chromium)
+    validate_issue_return_focus(Path(args.binary).resolve(strict=True), args.chromium)

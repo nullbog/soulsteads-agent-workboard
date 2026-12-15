@@ -44,6 +44,7 @@ let streamToken = "";
 let streamAbort = null;
 let wakeTimer = 0;
 let detailKey = null;
+let detailBoardOpener = null;
 let detail = null;
 let detailVersion = 0;
 let detailSignature = "";
@@ -772,7 +773,7 @@ function issueCard(issue) {
     "button",
     {
       className: "issue-card",
-      onClick: () => openIssue(issue.key),
+      onClick: () => openIssue(issue.key, {fromBoardCard: true}),
       "data-focus": issue.key,
       "aria-label": `${issue.key}: ${issue.title}`,
     },
@@ -1848,7 +1849,7 @@ function canDismissDraft(dialog, message) {
   if (dialog.querySelector("form[data-saving='true']")) return false;
   return !dialog.querySelector("form[data-dirty]") || confirm(message);
 }
-function openIssue(key) {
+function openIssue(key, {fromBoardCard = false} = {}) {
   const dialog = $("#issue-dialog");
   if (dialog.open && !canDismissDraft(dialog, "Discard unsaved edits and open the linked issue?")) return;
   $("#detail-stale").hidden = true;
@@ -1863,7 +1864,10 @@ function openIssue(key) {
     h("h2", { id: "detail-title" }, "Loading issue…"),
   );
   $("#issue-dialog").scrollTop = 0;
-  if (!dialog.open) dialog.showModal();
+  if (!dialog.open) {
+    detailBoardOpener = fromBoardCard ? { key, project: selectedProject, auth: authVersion } : null;
+    dialog.showModal();
+  }
   updateUrl();
   refreshDetail();
 }
@@ -2020,11 +2024,24 @@ issueDialog.addEventListener("click", (event) => {
   )
     issueDialog.close();
 });
-$("#issue-dialog").addEventListener("close", () => {
+issueDialog.addEventListener("close", () => {
+  if (issueDialog.open) return;
+  const opener = detailBoardOpener;
+  detailBoardOpener = null;
   detailKey = null;
   detail = null;
   detailVersion++;
   updateUrl();
+
+  // Native dialog focus restoration succeeds when the original node survives.
+  // A live board render can detach it; recover only if focus was otherwise lost.
+  const focused = document.activeElement;
+  if (!opener || opener.project !== selectedProject || opener.auth !== authVersion ||
+      view !== "board" || (focused && focused !== document.body && !issueDialog.contains(focused))) return;
+  const board = $("#content .board");
+  const card = [...(board?.querySelectorAll(".issue-card") ?? [])]
+    .find((candidate) => candidate.dataset.focus === opener.key && candidate.getClientRects().length);
+  (card || board || $("#search"))?.focus();
 });
 setInterval(() => {
   const every = streamLive ? 15000 : 3000;
