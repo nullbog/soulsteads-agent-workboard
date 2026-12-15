@@ -1305,6 +1305,50 @@ function managementField(label, control) {
 function formValue(form, name) {
   return form.elements.namedItem(name)?.value?.trim() || "";
 }
+const issueLabelReaders = new WeakMap();
+function issueLabelEditor(existing = []) {
+  const labels = [...existing];
+  const input = h("input", { type: "text", autocomplete: "off" });
+  const list = h("ul", { "aria-label": "Issue labels" });
+  const field = h("fieldset", { className: "management-field", "data-issue-label-editor": "" },
+    h("legend", {}, "Labels"), list, managementField("New label", input),
+    h("button", { type: "button", className: "management-secondary", onClick: add }, "Add label"));
+  function markChanged() {
+    draw();
+    input.focus();
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  function draw() {
+    list.hidden = !labels.length;
+    list.replaceChildren(...labels.map((label, index) => h("li", {},
+      h("span", {}, label), " ",
+      h("button", {
+        type: "button", className: "management-secondary", "aria-label": `Remove label ${label}`,
+        onClick: () => { labels.splice(index, 1); markChanged(); },
+      }, "Remove"))));
+  }
+  function add() {
+    const label = input.value.trim();
+    if (!label) { input.focus(); return; }
+    labels.push(label);
+    input.value = "";
+    markChanged();
+  }
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.isComposing) return;
+    event.preventDefault();
+    add();
+  });
+  issueLabelReaders.set(field, () => {
+    const pending = input.value.trim();
+    return pending ? [...labels, pending] : [...labels];
+  });
+  draw();
+  return field;
+}
+function readIssueLabels(form) {
+  return issueLabelReaders.get(form.querySelector("[data-issue-label-editor]"))();
+}
 function splitLines(value) {
   return value.split(/\r?\n/).map((part) => part.trim()).filter(Boolean);
 }
@@ -1355,8 +1399,7 @@ function issueEditForm(issue) {
           update("description", form.elements.namedItem("description").value, issue.description.replace(/\r\n?/g, "\n"));
           update("acceptance_criteria", splitLines(form.elements.namedItem("acceptance_criteria").value), splitLines(issue.acceptance_criteria.join("\n")));
           update("priority", formValue(form, "priority"), issue.priority);
-          const labels = (value) => value.split(",").map((part) => part.trim()).filter(Boolean);
-          update("labels", labels(formValue(form, "labels")), labels(issue.labels.join(",")));
+          update("labels", readIssueLabels(form), issue.labels);
           optional("estimate", estimateText ? Number(estimateText) : null);
           optional("parent", parent || null);
           if (canEditSprint) optional("sprint", sprint || null);
@@ -1373,7 +1416,7 @@ function issueEditForm(issue) {
       textarea("description", "Description", issue.description, 4),
       managementField("Priority", h("select", { name: "priority", "aria-label": "Priority" }, ...priorityOptions(issue.priority))),
       textarea("acceptance_criteria", "Acceptance criteria (one per line)", (issue.acceptance_criteria || []).join("\n")),
-      field("labels", "Labels (comma separated)", (issue.labels || []).join(", ")),
+      issueLabelEditor(issue.labels),
       h(
         "div",
         { className: "management-grid" },
@@ -1601,6 +1644,7 @@ function openCreateIssue() {
   form.reset();
   delete form.dataset.dirty;
   populateCreateIssueOptions();
+  $("#create-issue-labels").replaceChildren(issueLabelEditor());
   setManagementStatus(form, "");
   $("#create-issue-dialog").showModal();
   form.elements.namedItem("title").focus();
@@ -1619,7 +1663,7 @@ function createIssueFormSubmit(event) {
     assignee: formValue(form, "assignee") || null,
     parent: formValue(form, "parent") || null,
     sprint: formValue(form, "sprint") || null,
-    labels: formValue(form, "labels").split(",").map((part) => part.trim()).filter(Boolean),
+    labels: readIssueLabels(form),
     estimate: estimateText ? Number(estimateText) : null,
     priority: formValue(form, "priority"),
   };
