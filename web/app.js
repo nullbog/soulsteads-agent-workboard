@@ -1393,7 +1393,7 @@ function issueEditForm(issue) {
       h(
         "div",
         { className: "management-grid" },
-        field("estimate", "Estimate", issue.estimate, "number", { min: 0, step: "0.25", "aria-label": "Estimate" }),
+        field("estimate", "Estimate", issue.estimate, "number", { min: 0, step: "any", "aria-label": "Estimate" }),
         canEditSprint ? managementField("Sprint", h("select", { name: "sprint", "aria-label": "Sprint" }, ...sprintOptions)) :
           h("small", {}, `Select project ${issue.project} to edit sprint membership.`),
       ),
