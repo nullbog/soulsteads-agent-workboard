@@ -315,7 +315,10 @@ filter, including the substring `text` match, and now also accepts `priority`.
 | `a OR b` | Alternatives; OR binds looser than the implicit AND, so `a b OR c` is `(a b) OR c` |
 | `-a`, `-"a b"` | Exclusion. Needs a positive word; cannot be combined with OR |
 | `project:` `kind:` `state:` `priority:` `assignee:` `label:` `sprint:` `parent:` | At most one of each. `assignee:none` means unassigned |
-| `is:actionable`, `is:unassigned` | Ready, unblocked, non-epic work whose parent (if any) is open; no assignee |
+| `is:actionable` | Ready, unblocked, non-epic work whose parent (if any) is open; can be assigned or unassigned |
+| `is:unassigned` | Has no assignee, regardless of state or blockers; equivalent to `assignee:none` |
+
+Use `project:SHIP is:actionable is:unassigned` to find work in `SHIP` that is both ready to start and has no assignee.
 
 Qualifier names and enum values are case-insensitive. Project keys are case-sensitive:
 for a project stored as `QA`, `PROJECT:QA` matches but `project:qa` does not.
