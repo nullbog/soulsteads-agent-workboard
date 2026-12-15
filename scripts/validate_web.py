@@ -113,6 +113,54 @@ def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
         context.close()
 
 
+def validate_board_search_scope(browser, origin, agent_key, cli):
+    project = "SCOPE"
+    cli({"op": "project_create", "key": project, "name": "Board search scope control"})
+    criteria = cli({"op": "issue_create", "project": project, "kind": "task",
+                    "title": "Check the worksheet", "description": "Review the final table",
+                    "labels": ["checklist"], "acceptance_criteria": ["Validate the heliotrope row."]})["key"]
+    comments = cli({"op": "issue_create", "project": project, "kind": "bug",
+                    "title": "Check the page order"})["key"]
+    cli({"op": "comment_add", "key": comments, "body": "The periwinkle marker is on the second page."})
+    for query, expected in (("heliotrope", criteria), ("periwinkle", comments)):
+        result = cli({"op": "issue_search", "query": f"{query} project:{project}"})
+        assert [row["issue"]["key"] for row in result["items"]] == [expected]
+
+    for width in (390, 1280):
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.url)
+                    if request.method == "POST" and request.url.endswith("/api/commands") else None)
+            page.goto(f"{origin}/?project={project}")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            expect(page.locator(".issue-card")).to_have_count(2)
+            search = page.get_by_role("searchbox", name="Search issues")
+            expect(search).to_have_accessible_description(
+                "Filters issue keys, titles, descriptions, labels, and acceptance criteria in this project. Comments are not searched."
+            )
+            for query in ("heliotrope", "worksheet", "final table", "checklist", criteria.lower()):
+                search.fill(query)
+                expect(page.locator(".issue-card")).to_have_count(1)
+                expect(page.get_by_role("button", name=f"{criteria}:", exact=False)).to_be_visible()
+            search.fill("heliotrope")
+            kind = page.get_by_label("Filter by issue type")
+            kind.select_option("bug")
+            expect(page.get_by_role("heading", name="No matching issues")).to_be_visible()
+            kind.select_option("")
+            expect(page.get_by_role("button", name=f"{criteria}:", exact=False)).to_be_visible()
+            for query in ("periwinkle", "absent-fixture"):
+                search.fill(query)
+                expect(page.get_by_role("heading", name="No matching issues")).to_be_visible()
+                expect(page.get_by_text("Use issue_search for full-text search, including comments.", exact=False)).to_be_visible()
+            page.get_by_role("button", name="Clear filters", exact=True).click()
+            expect(page.locator(".issue-card")).to_have_count(2)
+            page.get_by_role("button", name=f"{comments}:", exact=False).click()
+            expect(page.locator("#issue-comments").get_by_text("The periwinkle marker is on the second page.", exact=True)).to_be_visible()
+            assert not writes, writes
+
+
 def validate_draft_dismissal(browser, origin, agent_key, issue_key, related_key):
     with browser.new_context(viewport={"width": 1440, "height": 1000}) as context:
         page = context.new_page()
@@ -781,6 +829,8 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#auth-error")).to_contain_text("revoked")
                 assert not errors, errors
                 context.close()
+                filter_key = cli({"op": "api_key_create", "agent": "coordinator", "label": "Board search scope fixture"})
+                validate_board_search_scope(browser, origin, filter_key["api_key"], cli)
                 lab_issue = cli({"op": "issue_create", "project": "LAB", "kind": "task", "title": "Activity fixture"})
                 issue_keys = [story["key"], lab_issue["key"]]
                 for i in range(101):

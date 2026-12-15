@@ -661,7 +661,7 @@ function filteredIssues() {
   return snapshot.issues.filter(
     (i) =>
       (!search ||
-        `${i.key} ${i.title} ${i.description} ${i.labels.join(" ")}`
+        `${i.key} ${i.title} ${i.description} ${i.labels.join(" ")} ${i.acceptance_criteria.join(" ")}`
           .toLowerCase()
           .includes(search)) &&
       (!assignee ||
@@ -815,7 +815,9 @@ function renderBoard() {
     $("#content").replaceChildren(
       empty(
         "No matching issues",
-        "Try another search or clear the filters to see all project work.",
+        $("#search").value.trim()
+          ? "The board filters keys, titles, descriptions, labels, and acceptance criteria. Use issue_search for full-text search, including comments. Try another search or clear the filters."
+          : "Try another search or clear the filters to see all project work.",
         "⌕",
       ),
     );

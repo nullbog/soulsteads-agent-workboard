@@ -271,7 +271,9 @@ transition map, filters, pagination, sprint rules, and error codes.
 ## Find work
 
 `issue_search` finds issues by what they say and by their fields, best match first.
-Give it a `query`, or the name of a `saved` search:
+Give it a `query`, or the name of a `saved` search. The Issue board's **Search issues**
+box is a local filter for keys, titles, descriptions, labels, and acceptance
+criteria in that project. Use `issue_search` for full-text search, including comments.
 
 ```bash
 soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:ready -flaky"}'
