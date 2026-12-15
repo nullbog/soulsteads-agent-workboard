@@ -313,7 +313,7 @@ filter, including the substring `text` match, and now also accepts `priority`.
 | `"a b"` | Adjacent words in order; inflected word forms can match |
 | `a*` | Prefix on stemmed words, not their original spelling |
 | `a OR b` | Alternatives; OR binds looser than the implicit AND, so `a b OR c` is `(a b) OR c` |
-| `-a`, `-"a b"` | Exclusion. Needs a positive word; cannot be combined with OR |
+| `-a`, `-"a b"` | Exclude matches from the whole query, including all `OR` alternatives. At least one positive term is required |
 | `project:` `kind:` `state:` `priority:` `assignee:` `label:` `sprint:` `parent:` | At most one of each. `assignee:none` means unassigned |
 | `is:actionable`, `is:unassigned` | Ready, unblocked, non-epic work whose parent (if any) is open; no assignee |
 
@@ -334,6 +334,11 @@ The trailing `*` matches a prefix after the tokenizer stems the search term
 and the indexed words. For example, `running*` and `run*` can both match
 `Running`, `Runningmate`, `Run`, and `Runner`. Without the star, `running`
 matches `Running` and `Run` in that example, but not `Runningmate` or `Runner`.
+
+Exclusions are global: `packing OR shipping -draft` matches either alternative
+and excludes drafts from both. You can also write `-draft packing OR shipping`.
+An exclusion cannot stand in for the next positive term after `OR`, so
+`packing OR -draft shipping` is invalid.
 
 **Board order** is priority (critical first), then creation time, then the number in the
 key, with creation order breaking any remaining tie.
