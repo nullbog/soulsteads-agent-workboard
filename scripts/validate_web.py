@@ -211,6 +211,34 @@ def validate_literal_labels(browser, origin, agent_key, cli):
         context.close()
 
 
+def validate_multiline_criteria(browser, origin, agent_key, cli):
+    first = "On a delayed shipment:\n  notify the warehouse lead"
+    second = "Record the notification time"
+    seed = cli({"op": "issue_create", "project": "AG", "kind": "task",
+                "title": "Fixture with multiline criteria", "acceptance_criteria": [first]})
+    key = seed["key"]
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(origin + "/?project=AG")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        page.get_by_role("button", name="Fixture with multiline criteria").click()
+        issue = page.locator("#issue-dialog")
+        issue.get_by_text("Edit issue", exact=True).click()
+        expect(issue.get_by_label("Criterion 1", exact=True)).to_have_value(first)
+        issue.get_by_role("button", name="Add criterion", exact=True).click()
+        next_item = issue.get_by_label("Criterion 2", exact=True)
+        expect(next_item).to_be_focused()
+        next_item.fill(second)
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as response:
+            issue.get_by_role("button", name="Save changes").click()
+        assert response.value.ok, response.value.status
+        assert cli({"op": "issue_get", "key": key})["issue"]["acceptance_criteria"] == [first, second]
+    finally:
+        context.close()
+
+
 def validate_issue_management(browser, origin, agent_key, worker_key, related_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -830,6 +858,7 @@ def validate(binary, screenshots, chromium):
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
                 validate_literal_labels(browser, origin, management_key["api_key"], cli)
+                validate_multiline_criteria(browser, origin, management_key["api_key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
