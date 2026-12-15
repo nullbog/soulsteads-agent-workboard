@@ -86,6 +86,7 @@ const agentWorkloads = new WeakMap();
 let writerAgent = null;
 let writerAuthVersion = -1;
 let issueActionNotice = "";
+let pendingCreatedCard = null;
 // Reconcile uncertain writes across form rerenders in this tab, not across tabs.
 const operations = new Map();
 const retryWindow = 23 * 60 * 60 * 1000; // The server retains keys for 24 hours.
@@ -427,6 +428,7 @@ function authPrompt(message = "") {
   if ($("#create-issue-dialog")?.open) $("#create-issue-dialog").close();
   $("#planning-tools").hidden = true;
   setNotice($("#planning-status"), "");
+  clearIssueCreateNotice();
   for (const id of ["create-issue-form", "create-project-form", "create-sprint-form"]) {
     const form = $("#" + id);
     form.reset();
@@ -899,7 +901,7 @@ function renderBoard() {
     );
   } else {
     const oldScroll = $(".board")?.scrollLeft || 0;
-    const focused = document.activeElement?.dataset.focus;
+    const focused = pendingCreatedCard || document.activeElement?.dataset.focus;
     const board = h("div", {
       className: "board",
       tabindex: "0",
@@ -934,10 +936,14 @@ function renderBoard() {
     }
     $("#content").replaceChildren(board);
     board.scrollLeft = oldScroll;
-    if (focused)
-      Array.from(board.querySelectorAll("[data-focus]"))
-        .find((n) => n.dataset.focus === focused)
-        ?.focus({ preventScroll: true });
+    if (focused) {
+      const card = Array.from(board.querySelectorAll("[data-focus]"))
+        .find((node) => node.dataset.focus === focused);
+      if (card) {
+        card.focus({ preventScroll: !pendingCreatedCard });
+        pendingCreatedCard = null;
+      }
+    }
   }
   if (firstIssueActionFocused) {
     ($("#create-first-issue") || $(".issue-card") || $("#project"))?.focus({ preventScroll: true });
@@ -1236,6 +1242,7 @@ function render() {
   );
   $("#section-note").textContent = note;
   $("#filters").hidden = view !== "board";
+  $("#issue-create-notice").hidden = view !== "board" || !$("#issue-create-notice").textContent;
   $("#planning-tools").hidden = view !== "planning";
   $("#metrics").hidden = $("#section-heading").hidden = $("#content").hidden = globalActivity;
   $(".heading-note").hidden = globalActivity;
@@ -1848,6 +1855,27 @@ function issueManagementContent(issue) {
     issueRelationships(issue),
   );
 }
+function clearIssueCreateNotice() {
+  pendingCreatedCard = null;
+  const notice = $("#issue-create-notice");
+  notice.replaceChildren();
+  notice.hidden = true;
+}
+function showOutsideSprintNotice(key) {
+  const notice = $("#issue-create-notice");
+  notice.replaceChildren(
+    document.createTextNode(`${key} was created outside your current sprint filter. `),
+    h("button", { type: "button", className: "text-button", onClick: () => {
+      clearFilters();
+      $("#search").value = key;
+      clearIssueCreateNotice();
+      pendingCreatedCard = key;
+      render();
+      if (pendingCreatedCard) $("#search").focus(); // Keep focus until readback brings in the card.
+    } }, "Show on board"),
+  );
+  notice.hidden = view !== "board";
+}
 function populateCreateIssueOptions() {
   const form = $("#create-issue-form");
   const current = snapshot.projects.find((item) => item.key === selectedProject);
@@ -1860,10 +1888,13 @@ function populateCreateIssueOptions() {
     ...snapshot.agents.filter((agent) => agent.active).map((agent) => h("option", { value: agent.id }, `${agent.name} (@${agent.id})`)),
   );
   const sprint = form.elements.namedItem("sprint");
+  const eligible = snapshot.sprints.filter((item) => item.state === "planned" || item.state === "active");
   sprint.replaceChildren(
-    h("option", { value: "", selected: true }, "No sprint"),
-    ...snapshot.sprints.filter((item) => item.state !== "completed").map((item) => h("option", { value: item.id }, `${item.name} · ${item.state}`)),
+    h("option", { value: "" }, "No sprint"),
+    ...eligible.map((item) => h("option", { value: item.id }, `${item.name} · ${item.state}`)),
   );
+  const filter = $("#sprint").value;
+  sprint.value = eligible.some((item) => item.id === filter) ? filter : "";
 }
 function openCreateIssue(event) {
   if (!canCreateIssue()) return;
@@ -1875,6 +1906,7 @@ function openCreateIssue(event) {
   delete form.dataset.dirty;
   populateCreateIssueOptions();
   $("#create-issue-labels").replaceChildren(issueLabelEditor());
+  clearIssueCreateNotice();
   setManagementStatus(form, "");
   $("#create-issue-dialog").showModal();
   form.elements.namedItem("title").focus();
@@ -1897,7 +1929,10 @@ function createIssueFormSubmit(event) {
     estimate: estimateText ? Number(estimateText) : null,
     priority: formValue(form, "priority"),
   };
-  submitManagementCommand(form, command, "Issue created.", null);
+  submitManagementCommand(form, command, "Issue created.", null, (result) => {
+    const filter = $("#sprint").value;
+    if (filter && command.sprint !== filter && result.key) showOutsideSprintNotice(result.key);
+  });
 }
 function renderDetail() {
   if (!detail) return;
@@ -2251,6 +2286,7 @@ $("#project").addEventListener("change", () => {
   $("#create-sprint-form").reset();
   setManagementStatus($("#create-sprint-form"), "");
   setNotice($("#planning-status"), "");
+  clearIssueCreateNotice();
   clearFilters();
   activityExtra = [];
   activityCursor = null;

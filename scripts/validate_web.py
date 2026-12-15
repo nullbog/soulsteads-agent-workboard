@@ -892,18 +892,36 @@ def validate_project_planning(browser, origin, agent_key, cli):
         row = page.get_by_role("article", name="Browser sprint")
         row.get_by_role("button", name="Start sprint").click()
         expect(row.get_by_text("Active", exact=True)).to_be_visible()
-        page.locator('[data-view="board"]').click()
+        row.get_by_role("button", name="View issues in sprint").click()
+        selected_sprint = page.get_by_label("Filter by sprint").input_value()
+        assert selected_sprint
         page.get_by_role("button", name="Create issue", exact=True).click()
         issue_form = page.get_by_role("dialog", name="Create issue")
         issue_form.get_by_label("Title", exact=True).fill("Planned browser work")
         issue_form.get_by_text("More details", exact=True).click()
-        issue_form.get_by_role("combobox", name="Sprint", exact=True).select_option(label="Browser sprint · active")
+        expect(issue_form.get_by_role("combobox", name="Sprint", exact=True)).to_have_value(selected_sprint)
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as planned:
             issue_form.get_by_role("button", name="Create issue", exact=True).click()
         assert planned.value.ok
         planned_key = planned.value.json()["key"]
         assigned_sprint = cli({"op": "issue_get", "key": planned_key})["issue"]["sprint"]
-        assert assigned_sprint
+        assert assigned_sprint == selected_sprint
+        expect(page.get_by_role("button", name=f"{planned_key}: Planned browser work", exact=True)).to_be_visible()
+        page.get_by_role("button", name="New issue").click()
+        issue_form.get_by_label("Title", exact=True).fill("Created outside the sprint")
+        issue_form.get_by_role("combobox", name="Sprint", exact=True).select_option("")
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as outside:
+            issue_form.get_by_role("button", name="Create issue", exact=True).click()
+        assert outside.value.ok
+        outside_key = outside.value.json()["key"]
+        assert cli({"op": "issue_get", "key": outside_key})["issue"]["sprint"] is None
+        notice = page.locator("#issue-create-notice")
+        expect(notice).to_contain_text("created outside your current sprint filter")
+        outside_card = page.get_by_role("button", name=f"{outside_key}: Created outside the sprint", exact=True)
+        expect(outside_card).to_have_count(0)
+        notice.get_by_role("button", name="Show on board").click()
+        expect(outside_card).to_be_focused()
+        expect(page.get_by_label("Filter by sprint")).to_have_value("")
         # A project overview can lag the independently fetched issue detail.
         # Model only that read skew; save via the real server and verify the DB.
         with browser.new_context() as stale_overview:
@@ -946,6 +964,11 @@ def validate_project_planning(browser, origin, agent_key, cli):
         row.get_by_role("button", name="Complete sprint").click()
         expect(row.get_by_text("Completed", exact=True)).to_be_visible()
         assert cli({"op": "sprint_list", "project": "PLAN"})[0]["state"] == "completed"
+        row.get_by_role("button", name="View issues in sprint").click()
+        page.get_by_role("button", name="New issue").click()
+        expect(issue_form.get_by_role("combobox", name="Sprint", exact=True)).to_have_value("")
+        expect(issue_form.get_by_role("option", name="Browser sprint · completed")).to_have_count(0)
+        page.keyboard.press("Escape")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         context.close()
