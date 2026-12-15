@@ -673,6 +673,7 @@ async function refresh(initial = null) {
     if (signature !== nextSignature) {
       signature = nextSignature;
       updateSelectors();
+      if ($("#create-issue-dialog").open) syncCreateSprintOptions();
       render();
     }
     updateLeases();
@@ -1876,6 +1877,46 @@ function showOutsideSprintNotice(key) {
   );
   notice.hidden = view !== "board";
 }
+const unavailableCreateSprint = "Your selected sprint is no longer available. Choose another sprint or No sprint.";
+function syncCreateSprintValidity() {
+  const sprint = $("#create-issue-form").elements.namedItem("sprint");
+  const unavailable = Boolean(sprint.selectedOptions[0]?.disabled);
+  sprint.setCustomValidity(unavailable ? unavailableCreateSprint : "");
+  const notice = $("#create-sprint-notice");
+  const message = unavailable ? unavailableCreateSprint : "";
+  if (notice.textContent !== message) notice.textContent = message;
+  notice.hidden = !unavailable;
+}
+function syncCreateSprintOptions(initial = false) {
+  const form = $("#create-issue-form");
+  if (!snapshot || formValue(form, "project") !== snapshot.project) return;
+  const sprint = form.elements.namedItem("sprint");
+  const eligible = snapshot.sprints.filter((item) => item.state === "planned" || item.state === "active");
+  const usable = (id) => eligible.some((item) => item.id === id);
+  const filter = $("#sprint").value;
+  const selection = initial ? (usable(filter) ? filter : "") : sprint.value;
+  const unavailable = selection && !usable(selection);
+  const existingName = sprint.selectedOptions[0]?.dataset.sprintName;
+  const choices = [
+    { value: "", label: "No sprint" },
+    ...eligible.map((item) => ({ value: item.id, label: `${item.name} · ${item.state}`, name: item.name })),
+  ];
+  if (unavailable) {
+    const name = snapshot.sprints.find((item) => item.id === selection)?.name || existingName || selection;
+    choices.push({ value: selection, label: `${name} · unavailable`, name, disabled: true });
+  }
+  if (sprint.options.length !== choices.length || choices.some((choice, index) => {
+    const option = sprint.options[index];
+    return option.value !== choice.value || option.textContent !== choice.label ||
+      option.disabled !== Boolean(choice.disabled);
+  })) {
+    sprint.replaceChildren(...choices.map(({ value, label, name, disabled }) =>
+      h("option", { value, disabled: Boolean(disabled), ...(name ? { "data-sprint-name": name } : {}) }, label),
+    ));
+  }
+  sprint.value = selection;
+  syncCreateSprintValidity();
+}
 function populateCreateIssueOptions() {
   const form = $("#create-issue-form");
   const current = snapshot.projects.find((item) => item.key === selectedProject);
@@ -1887,14 +1928,7 @@ function populateCreateIssueOptions() {
     h("option", { value: "", selected: true }, "Unassigned"),
     ...snapshot.agents.filter((agent) => agent.active).map((agent) => h("option", { value: agent.id }, `${agent.name} (@${agent.id})`)),
   );
-  const sprint = form.elements.namedItem("sprint");
-  const eligible = snapshot.sprints.filter((item) => item.state === "planned" || item.state === "active");
-  sprint.replaceChildren(
-    h("option", { value: "" }, "No sprint"),
-    ...eligible.map((item) => h("option", { value: item.id }, `${item.name} · ${item.state}`)),
-  );
-  const filter = $("#sprint").value;
-  sprint.value = eligible.some((item) => item.id === filter) ? filter : "";
+  syncCreateSprintOptions(true);
 }
 function openCreateIssue(event) {
   if (!canCreateIssue()) return;
@@ -1914,6 +1948,8 @@ function openCreateIssue(event) {
 function createIssueFormSubmit(event) {
   event.preventDefault();
   const form = event.currentTarget;
+  const sprint = form.elements.namedItem("sprint");
+  if (!sprint.reportValidity()) return;
   const estimateText = formValue(form, "estimate");
   const command = {
     op: "issue_create",
@@ -2215,6 +2251,7 @@ $("#auth-form").addEventListener("submit", async (event) => {
 $("#auth-dialog").addEventListener("cancel", (event) => event.preventDefault());
 $("#create-issue").addEventListener("click", openCreateIssue);
 $("#create-issue-form").addEventListener("submit", createIssueFormSubmit);
+$("#create-issue-form select[name=sprint]").addEventListener("change", syncCreateSprintValidity);
 $("#create-project-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.currentTarget;

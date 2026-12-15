@@ -871,6 +871,54 @@ def validate_project_activity_page_overlap(browser, origin, agent_key, cli):
         assert not writes
 
 
+def validate_live_create_sprint_choices(browser, origin, agent_key, cli):
+    for width, project in ((390, "DRAFTMOBILE"), (1280, "DRAFTDESKTOP")):
+        cli({"op": "project_create", "key": project, "name": "Live create issue sprint choices"})
+        old = cli({"op": "sprint_create", "project": project, "name": "First sprint"})["id"]
+        cli({"op": "sprint_transition", "id": old, "state": "active"})
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.post_data_json)
+                    if request.method == "POST" and request.url.endswith("/api/commands") else None)
+            page.goto(origin + "/?project=" + project)
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            page.get_by_role("button", name="Create issue", exact=True).click()
+            dialog = page.get_by_role("dialog", name="Create issue")
+            title = dialog.get_by_label("Title", exact=True)
+            description = dialog.get_by_label("Description", exact=True)
+            title.fill("Preserve the create issue draft")
+            description.fill("Keep this description across sprint changes")
+            dialog.get_by_text("More details", exact=True).click()
+            sprint = dialog.get_by_label("Sprint", exact=True)
+            sprint.select_option(old)
+            sprint.focus()
+            cli({"op": "sprint_transition", "id": old, "state": "completed"})
+            upcoming = cli({"op": "sprint_create", "project": project, "name": "Next sprint"})["id"]
+            cli({"op": "sprint_transition", "id": upcoming, "state": "active"})
+            expect(sprint.locator(f'option[value="{upcoming}"]')).to_have_text("Next sprint · active")
+            expect(sprint.locator(f'option[value="{old}"]')).to_have_text("First sprint · unavailable")
+            expect(sprint).to_have_value(old)
+            expect(sprint).to_be_focused()
+            expect(title).to_have_value("Preserve the create issue draft")
+            expect(description).to_have_value("Keep this description across sprint changes")
+            expect(page.locator("#create-sprint-notice")).to_be_visible()
+            submit = dialog.get_by_role("button", name="Create issue", exact=True)
+            submit.click()
+            assert not writes
+            selected = upcoming if width == 390 else ""
+            sprint.select_option(selected)
+            expect(page.locator("#create-sprint-notice")).not_to_be_visible()
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as sent:
+                submit.click()
+            assert sent.value.ok
+            created = cli({"op": "issue_get", "key": sent.value.json()["key"]})["issue"]
+            assert created["sprint"] == (selected or None)
+            assert created["description"] == "Keep this description across sprint changes"
+            assert len(writes) == 1
+
+
 def validate_project_planning(browser, origin, agent_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -1339,6 +1387,7 @@ def validate(binary, screenshots, chromium):
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
                 validate_live_sprint_rejection(browser, origin, management_key["api_key"], cli)
                 validate_project_activity_page_overlap(browser, origin, management_key["api_key"], cli)
+                validate_live_create_sprint_choices(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
                 validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
                 validate_review_card_outcomes(browser, origin, management_key["api_key"], cli)
