@@ -1818,15 +1818,17 @@ function issueRelationships(issue) {
     h("button", { type: "submit", className: "management-secondary" }, "Add relationship"));
   return h("div", { className: "management-form" }, add, detail.links.map((link) => {
     const other = link.source === issue.key ? link.target : link.source;
-    const kind = link.kind === "blocks" && link.target === issue.key ? "blocked_by" : link.kind;
+    const incoming = link.source !== issue.key;
+    const label = incoming && link.kind === "duplicates" ? "Duplicated by" :
+      kinds[incoming && link.kind === "blocks" ? "blocked_by" : link.kind];
     return h("form", {
       className: "management-panel",
       onSubmit: (event) => {
         event.preventDefault();
-        if (!confirm(`Remove the ${kinds[kind].toLowerCase()} relationship with ${other}?`)) return;
+        if (!confirm(`Remove the ${label.toLowerCase()} relationship with ${other}?`)) return;
         submitManagementCommand(event.currentTarget, { op: "link_remove", ...link }, "Relationship removed.");
       },
-    }, h("p", { className: "prose" }, `${kinds[kind]} ${other}`),
+    }, h("p", { className: "prose" }, `${label} ${other}`),
       h("button", { type: "submit", className: "management-secondary", "aria-label": `Remove relationship with ${other}` }, "Remove"),
       h("p", { className: "management-status", "data-form-status": "", role: "status" }));
   }));
