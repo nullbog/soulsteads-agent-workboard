@@ -680,6 +680,10 @@ p {
   margin: 0 auto;
   max-width: 440px;
 }
+.empty-state .management-primary {
+  margin-top: 16px;
+  min-height: 44px;
+}
 .empty-icon {
   font-size: 26px;
   color: var(--accent);

@@ -466,7 +466,7 @@ def validate_project_planning(browser, origin, agent_key, cli):
         row.get_by_role("button", name="Start sprint").click()
         expect(row.get_by_text("Active", exact=True)).to_be_visible()
         page.locator('[data-view="board"]').click()
-        page.get_by_role("button", name="New issue").click()
+        page.get_by_role("button", name="Create issue", exact=True).click()
         issue_form = page.get_by_role("dialog", name="Create issue")
         issue_form.get_by_label("Title", exact=True).fill("Planned browser work")
         issue_form.get_by_role("combobox", name="Sprint", exact=True).select_option(label="Browser sprint · active")
@@ -738,7 +738,7 @@ def validate(binary, screenshots, chromium):
                 expect(page.get_by_role("heading", name="No matching issues")).to_be_visible()
                 page.get_by_role("button", name="Clear filters").click()
                 page.get_by_role("combobox", name="Project", exact=True).select_option("LAB")
-                expect(page.get_by_role("heading", name="A little quiet. Ready for what’s next.")).to_be_visible()
+                expect(page.get_by_role("heading", name="No issues yet")).to_be_visible()
                 page.get_by_role("combobox", name="Project", exact=True).select_option("AG")
                 expect(page.locator(".issue-card")).to_have_count(9)
                 # Rendering hostile issue text must not interpret markup or script.
@@ -794,6 +794,7 @@ def validate(binary, screenshots, chromium):
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
+                validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
                 browser.close()
             print("PASS: Chromium desktop and mobile Workboard; project and sprint planning, issue creation and editing, stale revision rejection and live drafts, relationships, assignment, comments, worker submission and independent review, board and activity access, keyboard, layout, and sign-out")
         finally:
@@ -803,6 +804,53 @@ def validate(binary, screenshots, chromium):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def validate_first_issue_onboarding(browser, origin, agent_key, viewer_key, cli):
+    cli({"op": "project_create", "key": "FIRST", "name": "First project"})
+    url = origin + "/?project=FIRST"
+    with browser.new_context(viewport={"width": 390, "height": 844}) as context:
+        page = context.new_page()
+        page.goto(url)
+        page.get_by_label("Workboard key", exact=True).fill(viewer_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        empty = page.locator("#content")
+        expect(empty.get_by_role("heading", name="No issues yet")).to_be_visible()
+        expect(empty).to_contain_text("an agent or a teammate creates one")
+        expect(page.get_by_role("button", name="Create issue", exact=True)).to_have_count(0)
+        expect(page.get_by_role("button", name="New issue")).to_have_count(0)
+
+    with browser.new_context(viewport={"width": 390, "height": 844}) as context:
+        page = context.new_page()
+        page.goto(url)
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        empty = page.locator("#content")
+        expect(empty.get_by_role("heading", name="No issues yet")).to_be_visible()
+        expect(empty).to_contain_text("Create an issue to start tracking work")
+        create = page.get_by_role("button", name="Create issue", exact=True)
+        expect(create).to_have_count(1)
+        expect(create).to_have_css("min-height", "44px")
+        expect(page.get_by_role("button", name="New issue")).to_have_count(0)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        create.focus()
+        create.press("Enter")
+        dialog = page.get_by_role("dialog", name="Create issue")
+        title = dialog.get_by_label("Title", exact=True)
+        expect(title).to_be_focused()
+        page.keyboard.press("Escape")
+        expect(dialog).not_to_be_visible()
+        expect(create).to_be_focused()
+        create.press("Enter")
+        title.fill("First browser-created issue")
+        dialog.get_by_role("button", name="Create issue", exact=True).click()
+        first = page.get_by_role("button", name="FIRST-1: First browser-created issue", exact=True)
+        expect(first).to_be_visible()
+        expect(first).to_be_focused()
+        page.get_by_role("searchbox", name="Search issues").fill("no match")
+        expect(empty.get_by_role("heading", name="No matching issues")).to_be_visible()
+        expect(create).to_have_count(0)
+        expect(page.get_by_role("button", name="New issue")).to_be_visible()
 
 
 if __name__ == "__main__":

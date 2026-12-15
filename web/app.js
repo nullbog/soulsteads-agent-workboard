@@ -90,13 +90,14 @@ function h(tag, props = {}, ...children) {
   }
   return node;
 }
-function empty(title, message, icon = "▦") {
+function empty(title, message, icon = "▦", action = null) {
   return h(
     "div",
     { className: "empty-state" },
     h("div", { className: "empty-icon", "aria-hidden": "true" }, icon),
     h("h2", {}, title),
     h("p", {}, message),
+    action,
   );
 }
 function initials(name) {
@@ -218,10 +219,13 @@ async function api(path, key = token, admin = adminSession) {
   }
   return response.json();
 }
+function canCreateIssue() {
+  return Boolean(writerAgent && token && !adminSession && selectedProject && snapshot?.project === selectedProject);
+}
 function syncManagementAccess() {
   const canManage = Boolean(token && writerAgent && !adminSession);
   const projectReady = Boolean(selectedProject && snapshot?.project === selectedProject);
-  $("#create-issue").hidden = !canManage || !projectReady;
+  $("#create-issue").hidden = !canCreateIssue() || snapshot.issues.length === 0;
   $("#create-sprint-form").hidden = !projectReady;
   $("#planning-forms").hidden = !canManage;
   $("#read-only-hint").hidden = canManage || !token || Boolean(adminSession);
@@ -802,13 +806,21 @@ function issueCard(issue) {
 }
 function renderBoard() {
   const items = filteredIssues();
+  const firstIssueActionFocused = document.activeElement?.id === "create-first-issue";
   $("#issue-count").textContent =
     `${items.length}${items.length !== snapshot.issues.length ? ` / ${snapshot.issues.length}` : ""}`;
   if (!snapshot.issues.length) {
     $("#content").replaceChildren(
       empty(
-        "A little quiet. Ready for what’s next.",
-        "When your agents create issues in this project, their work will appear here.",
+        "No issues yet",
+        canCreateIssue()
+          ? "Create an issue to start tracking work in this project."
+          : "Issues will appear here when an agent or a teammate creates one.",
+        "▦",
+        canCreateIssue()
+          ? h("button", { id: "create-first-issue", className: "management-primary",
+              type: "button", onClick: openCreateIssue }, "Create issue")
+          : null,
       ),
     );
   } else if (!items.length) {
@@ -860,6 +872,9 @@ function renderBoard() {
       Array.from(board.querySelectorAll("[data-focus]"))
         .find((n) => n.dataset.focus === focused)
         ?.focus({ preventScroll: true });
+  }
+  if (firstIssueActionFocused) {
+    ($("#create-first-issue") || $(".issue-card") || $("#project"))?.focus({ preventScroll: true });
   }
   $("#clear-filters").hidden = !(
     $("#search").value ||
@@ -1596,7 +1611,7 @@ function populateCreateIssueOptions() {
   );
 }
 function openCreateIssue() {
-  if (!writerAgent || !token || adminSession || !selectedProject || snapshot?.project !== selectedProject) return;
+  if (!canCreateIssue()) return;
   const form = $("#create-issue-form");
   form.reset();
   delete form.dataset.dirty;
