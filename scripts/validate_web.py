@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright, expect
+from validate_review_history import validate_review_history
 from validate_issue_return_focus import validate_issue_return_focus, validate_live_control_focus
 
 
@@ -1277,3 +1278,4 @@ if __name__ == "__main__":
     validate_live_control_focus(Path(args.binary).resolve(strict=True), args.chromium)
     validate_issue_return_focus(Path(args.binary).resolve(strict=True), args.chromium)
     validate_agent_lease_expiry(Path(args.binary).resolve(strict=True), args.chromium)
+    validate_review_history(Path(args.binary).resolve(strict=True), args.chromium)

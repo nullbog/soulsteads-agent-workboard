@@ -1367,8 +1367,31 @@ function commentsContent() {
       : null,
   );
 }
+function issueHistoryEvent(event) {
+  const row = eventNode(event);
+  const content = row.querySelector(".event-content");
+  if (event.action === "evidence_submitted" && event.data?.submission) {
+    const submission = event.data.submission;
+    content.append(h("details", { className: "event-payload" },
+      h("summary", {}, `Submission record · revision ${submission.revision}`),
+      h("p", { className: "prose" }, submission.summary),
+      h("p", { className: "muted prose" }, `Submission ID: ${submission.id}`),
+      h("ul", {}, (submission.evidence ?? []).map(({ reference, summary }) =>
+        h("li", {}, h("p", { className: "prose" }, summary), h("code", {}, reference)))),
+    ));
+  } else if (event.action === "review_recorded" && event.data?.review) {
+    const review = event.data.review;
+    content.append(h("details", { className: "event-payload" },
+      h("summary", {}, `Review record · ${review.approved ? "Approved" : "Changes requested"}`),
+      h("p", { className: "prose" }, review.note),
+      h("p", { className: "muted prose" }, `Submission ID: ${review.submission_id}`),
+    ));
+  }
+  return row;
+}
+
 function issueHistory() {
-  return h("div", { id: "issue-events" }, detail.activity.items.map(eventNode),
+  return h("div", { id: "issue-events" }, detail.activity.items.map(issueHistoryEvent),
     detail.activity.next_before ? detailMore("events", "Load earlier history") : null);
 }
 function detailMore(type, label) {
