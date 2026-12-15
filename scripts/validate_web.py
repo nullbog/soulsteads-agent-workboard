@@ -719,6 +719,53 @@ def validate_live_comments_preserve_editor(browser, origin, agent_key, cli):
             context.close()
 
 
+def validate_project_activity_page_overlap(browser, origin, agent_key, cli):
+    project = "ACTIVITYPAGE"
+    cli({"op": "project_create", "key": project, "name": "Activity boundary fixture"})
+    issue = cli({"op": "issue_create", "project": project, "kind": "task", "title": "Activity pagination fixture"})
+    for index in range(110):
+        cli({"op": "comment_add", "key": issue["key"], "body": f"Activity boundary comment {index}"}, "atlas")
+    with browser.new_context(viewport={"width": 390, "height": 844}) as context:
+        page = context.new_page()
+        headers = {"Authorization": "Bearer " + agent_key}
+        endpoint = origin + f"/api/activity?project={project}"
+        head = context.request.get(endpoint, headers=headers).json()
+        assert len(head["items"]) == 100 and head["next_before"] is not None
+        boundary = head["items"][-1]["id"]
+        held = []
+        writes = []
+
+        def hold_older(route):
+            response = route.fetch()
+            assert response.ok
+            held.append((route, response))
+
+        page.route(f"**/api/activity?project={project}&before=*", hold_older)
+        page.on("request", lambda request: writes.append(request.url)
+                if request.method == "POST" and request.url.endswith("/api/commands") else None)
+        page.goto(origin + f"/?project={project}&view=activity")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        expect(page.get_by_text(f"Event #{boundary}", exact=True)).to_be_visible()
+        older = page.get_by_role("button", name="Load earlier activity")
+        with page.expect_request(lambda request: "/api/activity?" in request.url and "&before=" in request.url):
+            older.click()
+        cli({"op": "comment_add", "key": issue["key"], "body": "Concurrent project marker"}, "atlas")
+        expect(page.get_by_text("Concurrent project marker", exact=True)).to_be_visible()
+        expect(older).to_be_disabled()
+        assert len(held) == 1
+        route, response = held[0]
+        route.fulfill(response=response)
+        expect(older).to_have_count(0)
+        head = context.request.get(endpoint, headers=headers).json()
+        tail = context.request.get(endpoint + f"&before={head['next_before']}", headers=headers).json()
+        assert tail["next_before"] is None
+        expected = [event["id"] for event in head["items"] + tail["items"]]
+        visible = page.locator(".activity-list .event-meta span").all_text_contents()
+        assert [int(text[7:]) for text in visible if text.startswith("Event #")] == expected
+        assert not writes
+
+
 def validate_project_planning(browser, origin, agent_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -1160,6 +1207,7 @@ def validate(binary, screenshots, chromium):
                 validate_live_comments_preserve_editor(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
                 validate_live_sprint_rejection(browser, origin, management_key["api_key"], cli)
+                validate_project_activity_page_overlap(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
                 validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
                 validate_review_card_outcomes(browser, origin, management_key["api_key"], cli)

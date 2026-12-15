@@ -79,6 +79,7 @@ let detailRead = 0;
 let activityExtra = [];
 let activityCursor = null;
 let activityLoaded = false;
+let activityPageRequest = null;
 let serverOffset = 0;
 let metricsExpired = -1;
 const agentWorkloads = new WeakMap();
@@ -453,6 +454,7 @@ function authPrompt(message = "") {
   activityExtra = [];
   activityCursor = null;
   activityLoaded = false;
+  activityPageRequest = null;
   if ($("#issue-dialog").open) $("#issue-dialog").close();
   $("#detail-content").replaceChildren();
   $("#detail-key").textContent = "";
@@ -645,6 +647,15 @@ async function refresh(initial = null) {
     serverOffset = data.server_time * 1000 - Date.now();
     const { server_time, ...content } = data;
     const nextSignature = JSON.stringify(content);
+    const older = activityPageRequest;
+    if (older && older.project === data.project && older.version === authVersion &&
+        snapshot?.project === data.project) {
+      const oldHead = snapshot.activity.items;
+      const newOldest = data.activity.items.at(-1);
+      if (data.activity.next_before && newOldest && oldHead[0] && newOldest.id > oldHead[0].id)
+        older.gap = true;
+      for (const item of oldHead) older.head.set(item.id, item);
+    }
     if (activityLoaded && snapshot)
       activityExtra = [
         ...new Map(
@@ -1126,24 +1137,41 @@ function renderActivity() {
         "button",
         {
           className: "load-more",
+          disabled: Boolean(activityPageRequest),
           onClick: async (event) => {
-            const button = event.currentTarget;
-            button.disabled = true;
-            const requested = selectedProject;
-            const version = authVersion;
+            if (activityPageRequest || snapshot?.project !== selectedProject) return;
+            event.currentTarget.disabled = true;
+            const request = { project: selectedProject, version: authVersion, gap: false,
+              head: new Map(snapshot.activity.items.map((item) => [item.id, item])) };
+            activityPageRequest = request;
+            const current = () => activityPageRequest === request && request.version === authVersion &&
+              request.project === selectedProject && view === "activity";
             try {
               const page = await api(
-                `/api/activity?project=${encodeURIComponent(selectedProject)}&before=${before}`,
+                `/api/activity?project=${encodeURIComponent(request.project)}&before=${before}`,
               );
-              if (version !== authVersion || requested !== selectedProject || view !== "activity") return;
-              activityExtra.push(...page.items);
+              if (!current()) return;
+              if (request.gap) {
+                activityExtra = [];
+                activityCursor = null;
+                activityLoaded = false;
+                handleError(new Error("Activity changed too quickly to combine history safely. Start again with Load earlier activity."));
+                return;
+              }
+              activityExtra = [...new Map([
+                ...activityExtra.map((item) => [item.id, item]),
+                ...request.head,
+                ...page.items.map((item) => [item.id, item]),
+              ]).values()];
               activityCursor = page.next_before;
               activityLoaded = true;
-              renderActivity();
             } catch (error) {
-              if (version === authVersion && requested === selectedProject) {
-                handleError(error);
-                button.disabled = false;
+              if (current()) handleError(error);
+            } finally {
+              if (activityPageRequest === request) {
+                const stillViewing = current();
+                activityPageRequest = null;
+                if (stillViewing) renderActivity();
               }
             }
           },
@@ -2151,6 +2179,7 @@ $("#create-project-form").addEventListener("submit", (event) => {
       activityExtra = [];
       activityCursor = null;
       activityLoaded = false;
+      activityPageRequest = null;
     });
 });
 $("#create-sprint-form").addEventListener("submit", (event) => {
@@ -2211,6 +2240,7 @@ $("#project").addEventListener("change", () => {
   activityExtra = [];
   activityCursor = null;
   activityLoaded = false;
+  activityPageRequest = null;
   if ($("#issue-dialog").open) $("#issue-dialog").close();
   $("#content").replaceChildren(
     empty("Switching projects", "Loading the latest work…"),
