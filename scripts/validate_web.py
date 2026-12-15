@@ -174,6 +174,44 @@ def validate_draft_dismissal(browser, origin, agent_key, issue_key, related_key)
         expect(create).not_to_be_visible()
 
 
+def validate_literal_labels(browser, origin, agent_key, cli):
+    seed = cli({"op": "issue_create", "project": "AG", "kind": "task",
+                "title": "Fixture with comma labels", "labels": ["release,train", "logistics"]})
+    key = seed["key"]
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(origin + "/?project=AG")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        page.get_by_role("button", name="Fixture with comma labels").click()
+        issue = page.locator("#issue-dialog")
+
+        def edit():
+            issue.get_by_text("Edit issue", exact=True).click()
+
+        def save():
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as response:
+                issue.get_by_role("button", name="Save changes").click()
+            assert response.value.ok, response.value.status
+            return cli({"op": "issue_get", "key": key})["issue"]["labels"]
+
+        edit()
+        issue.get_by_label("Title", exact=True).fill("Unrelated title edit")
+        assert save() == ["release,train", "logistics"]
+        edit()
+        issue.get_by_label("New label", exact=True).fill("needs-review")
+        issue.get_by_role("button", name="Add label", exact=True).click()
+        assert save() == ["release,train", "logistics", "needs-review"]
+        edit()
+        issue.get_by_role("button", name="Remove label logistics", exact=True).click()
+        assert save() == ["release,train", "needs-review"]
+        results = cli({"op": "issue_list", "filter": {"project": "AG", "label": "release,train"}})
+        assert key in [item["key"] for item in results["items"]]
+    finally:
+        context.close()
+
+
 def validate_issue_management(browser, origin, agent_key, worker_key, related_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -797,6 +835,7 @@ def validate(binary, screenshots, chromium):
                 worker_key = cli({"op": "api_key_create", "agent": "atlas", "label": "Browser work submission fixture"})
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
+                validate_literal_labels(browser, origin, management_key["api_key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
