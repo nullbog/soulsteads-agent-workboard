@@ -280,7 +280,7 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | Query | Meaning |
 | --- | --- |
 | `lease timeout` | Every word must match: title, description, labels, criteria, key or any comment. Words are stemmed, so `claims` finds `claiming`. |
-| `"lease timeout"` | An exact phrase. |
+| `"lease timeout"` | Adjacent words in order, matched by stem. Quoting does not turn off stemming. |
 | `sched*` | Any word starting with `sched`. |
 | `retry OR backoff` | Either word (`OR` in capitals). |
 | `-flaky` `-"known issue"` | Exclude matches; needs at least one word to search for. |
