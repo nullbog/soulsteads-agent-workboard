@@ -59,18 +59,30 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
     let chars: Vec<char> = input.chars().collect();
     let mut tokens = vec![];
     let mut i = 0;
-    let quoted = |i: &mut usize| -> Result<String, String> {
-        // `*i` is on the opening quote.
-        let start = *i + 1;
-        let mut end = start;
-        while end < chars.len() && chars[end] != '"' {
-            end += 1;
+    let quoted = |i: &mut usize, qualifier: bool| -> Result<String, String> {
+        // A quoted qualifier accepts a doubled quote literally. Search
+        // phrases retain their existing tokenizer and FTS semantics.
+        *i += 1;
+        let mut text = String::new();
+        while let Some(&next) = chars.get(*i) {
+            *i += 1;
+            if next == '"' {
+                if qualifier && chars.get(*i) == Some(&'"') {
+                    text.push('"');
+                    *i += 1;
+                } else {
+                    if qualifier && chars.get(*i).is_some_and(|c| !c.is_whitespace()) {
+                        return Err(err(
+                            "expected a space after a quoted filter; double literal quotes inside the value",
+                        ));
+                    }
+                    return Ok(text);
+                }
+            } else {
+                text.push(next);
+            }
         }
-        if end >= chars.len() {
-            return Err(err("unterminated quote: add a closing \""));
-        }
-        *i = end + 1;
-        Ok(chars[start..end].iter().collect())
+        Err(err("unterminated quote: add a closing \""))
     };
     while i < chars.len() {
         if chars[i].is_whitespace() {
@@ -82,7 +94,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
             i += 1;
         }
         if chars[i] == '"' {
-            let text = quoted(&mut i)?;
+            let text = quoted(&mut i, false)?;
             tokens.push(Token::Phrase { text, negated });
             continue;
         }
@@ -90,7 +102,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
         let mut value = None;
         while i < chars.len() && !chars[i].is_whitespace() {
             if chars[i] == '"' && bare.ends_with(':') && !negated {
-                value = Some(quoted(&mut i)?);
+                value = Some(quoted(&mut i, true)?);
                 break;
             }
             bare.push(chars[i]);

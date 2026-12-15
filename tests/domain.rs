@@ -448,3 +448,30 @@ fn cross_project_integrity_priorities_and_future_schema_rejection() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[test]
+fn exact_label_filters_support_quoted_words_inside_spaces() {
+    let mut f = Fixture::new();
+    for label in ["triage \"urgent\" queue", "triage urgent queue"] {
+        f.run(json!({"op":"issue_create","project":"AG","kind":"task","title":"Inventory entry","labels":[label]}));
+    }
+    let query = r#"project:AG label:"triage ""urgent"" queue""#;
+    let result = f.run(json!({"op":"issue_search","query":query}));
+    assert_eq!(result["total"], 1);
+    assert!(result.to_string().contains("AG-1"));
+    assert!(!result.to_string().contains("AG-2"));
+    f.run(json!({"op":"filter_save","name":"quoted-label","query":query}));
+    f.store = Store::open(f.dir.path().join("test.sqlite3")).unwrap();
+    assert_eq!(
+        f.run(json!({"op":"issue_search","saved":"quoted-label"}))["total"],
+        1
+    );
+    f.err(
+        json!({"op":"issue_search","query":r#"project:AG label:"triage "urgent" queue""#}),
+        "invalid",
+    );
+    assert_eq!(
+        f.run(json!({"op":"issue_search","query":r#"label:"triage urgent queue""#}))["total"],
+        1
+    );
+}

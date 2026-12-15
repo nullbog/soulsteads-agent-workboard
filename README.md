@@ -288,7 +288,7 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | `-flaky` `-"known issue"` | Exclude matches across all alternatives. Put a positive term immediately after `OR`; for example, `packing OR shipping -draft`. |
 | `AG-12` | An issue key. |
 | `state:ready` `kind:bug` `priority:high` | Structured filters, combined with AND. Values are those of the JSON API; `in-progress` is accepted for `in_progress`. |
-| `project:AG` `sprint:ID` `parent:AG-1` `label:rust` | More filters. Quote a value with spaces: `label:"needs review"`. |
+| `project:AG` `sprint:ID` `parent:AG-1` `label:rust` | More filters. Quote a value with spaces: `label:"needs review"`. Double a literal quote inside: `label:"triage ""urgent"" queue"`. |
 | `assignee:forge` `assignee:none` | Owned by an agent, or unassigned. |
 | `is:actionable` | Ready to start: ready, not an epic, unblocked, and with an open parent if it has one. |
 

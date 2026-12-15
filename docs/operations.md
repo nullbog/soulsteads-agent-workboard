@@ -322,6 +322,8 @@ filter, including the substring `text` match, and now also accepts `priority`.
 
 Use `project:SHIP is:actionable is:unassigned` to find work in `SHIP` that is both ready to start and has no assignee.
 
+Quote a filter value containing spaces, and double a literal quote inside that value, for example `label:"triage ""urgent"" queue"`.
+
 Qualifier names and enum values are case-insensitive. Project keys are case-sensitive:
 for a project stored as `QA`, `PROJECT:QA` matches but `project:qa` does not.
 Limits: 1,000 bytes, 32 terms, no control characters. Errors are `invalid` with a
