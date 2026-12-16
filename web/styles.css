@@ -734,6 +734,9 @@ p {
   font-size: 9px;
   color: var(--green);
 }
+.agent-status.recovering {
+  color: var(--ss-danger);
+}
 .agent-status.inactive {
   color: #939994;
 }

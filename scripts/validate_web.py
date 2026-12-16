@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright, expect
+from validate_agent_lease_expiry import validate_agent_lease_expiry
 from validate_issue_return_focus import validate_issue_return_focus
 
 
@@ -1151,3 +1152,4 @@ if __name__ == "__main__":
         subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"] + (["--with-deps"] if args.with_deps else []), check=True)
     validate(Path(args.binary).resolve(strict=True), args.screenshots, args.chromium)
     validate_issue_return_focus(Path(args.binary).resolve(strict=True), args.chromium)
+    validate_agent_lease_expiry(Path(args.binary).resolve(strict=True), args.chromium)
