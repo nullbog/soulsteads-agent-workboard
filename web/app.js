@@ -47,6 +47,7 @@ let streamAbort = null;
 let wakeTimer = 0;
 let detailKey = null;
 let detailBoardOpener = null;
+let createIssueOpener = null;
 let detail = null;
 let detailVersion = 0;
 let detailSignature = "";
@@ -174,10 +175,10 @@ function timeNode(ts) {
     age(ts),
   );
 }
-function issueLink(key, title) {
+function issueLink(key, title, props = {}) {
   return h(
     "button",
-    { className: "issue-link", onClick: () => openIssue(key) },
+    { className: "issue-link", onClick: () => openIssue(key), ...props },
     title || key,
   );
 }
@@ -903,6 +904,9 @@ function renderBoard() {
   );
 }
 function renderAgents() {
+  const content = $("#content");
+  const active = document.activeElement;
+  const focusedIssue = content.contains(active) ? active?.dataset.agentIssue : null;
   $("#issue-count").textContent = snapshot.agents.length;
   if (!snapshot.agents.length) {
     $("#content").replaceChildren(
@@ -912,9 +916,10 @@ function renderAgents() {
         "◉",
       ),
     );
+    if (focusedIssue) $('[data-view="agents"]')?.focus({ preventScroll: true });
     return;
   }
-  $("#content").replaceChildren(
+  content.replaceChildren(
     h(
       "div",
       { className: "agent-grid" },
@@ -972,7 +977,7 @@ function renderAgents() {
             { className: "agent-issues" },
             open
               .slice(0, 6)
-              .map((i) => issueLink(i.key, `${i.key} · ${i.title}`)),
+              .map((i) => issueLink(i.key, `${i.key} · ${i.title}`, { "data-agent-issue": i.key })),
             open.length > 6
               ? h(
                   "button",
@@ -991,6 +996,11 @@ function renderAgents() {
       }),
     ),
   );
+  if (focusedIssue && !active.isConnected && document.activeElement === document.body) {
+    const replacement = [...content.querySelectorAll("[data-agent-issue]")]
+      .find((button) => button.dataset.agentIssue === focusedIssue);
+    (replacement || $('[data-view="agents"]'))?.focus({ preventScroll: true });
+  }
 }
 const actionNames = {
   issue_created: "created an issue",
@@ -1719,8 +1729,9 @@ function populateCreateIssueOptions() {
     ...snapshot.sprints.filter((item) => item.state !== "completed").map((item) => h("option", { value: item.id }, `${item.name} · ${item.state}`)),
   );
 }
-function openCreateIssue() {
+function openCreateIssue(event) {
   if (!canCreateIssue()) return;
+  createIssueOpener = { id: event.currentTarget.id, project: selectedProject, auth: authVersion };
   const form = $("#create-issue-form");
   form.reset();
   $("#create-issue-criteria").replaceChildren(acceptanceCriteriaEditor());
@@ -2069,6 +2080,20 @@ for (const id of ["close-create-issue", "cancel-create-issue"]) {
 }
 createIssueDialog.addEventListener("cancel", (event) => {
   if (!canCloseCreateIssue()) event.preventDefault();
+});
+createIssueDialog.addEventListener("close", () => {
+  if (createIssueDialog.open) return;
+  const opener = createIssueOpener;
+  createIssueOpener = null;
+  const focused = document.activeElement;
+  if (!opener || opener.project !== selectedProject || opener.auth !== authVersion ||
+      view !== "board" || (focused && focused !== document.body && !createIssueDialog.contains(focused))) return;
+
+  // Native focus restoration handles unchanged openers. A live update may
+  // replace the empty-board button or switch creation to the board toolbar.
+  const action = [document.getElementById(opener.id), $("#create-first-issue"), $("#create-issue")]
+    .find((button) => button?.getClientRects().length && !button.disabled);
+  (action || $("#search"))?.focus({ preventScroll: true });
 });
 $("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
 window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
