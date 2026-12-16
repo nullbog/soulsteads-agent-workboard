@@ -208,19 +208,19 @@
       </div>
       <div id="detail-content"></div>
     </dialog>
-    <dialog id="create-issue-dialog" aria-labelledby="create-issue-title">
+    <dialog id="create-issue-dialog" aria-labelledby="create-issue-title" aria-describedby="create-issue-project-context">
       <div class="management-dialog-header">
         <div>
-          <span class="eyebrow">ISSUE MANAGEMENT</span>
           <h2 id="create-issue-title">Create issue</h2>
+          <p id="create-issue-project-context" class="create-issue-context"></p>
         </div>
         <button id="close-create-issue" class="icon-button" type="button" aria-label="Close create issue form">×</button>
       </div>
       <form id="create-issue-form" class="management-form">
+        <input type="hidden" name="project">
         <label class="management-field">
-          <span>Project</span>
-          <select name="project" disabled aria-label="Project"></select>
-          <small>Switch projects on the board to create work elsewhere.</small>
+          <span>Title</span>
+          <input name="title" required maxlength="300" aria-label="Title" autocomplete="off" autofocus>
         </label>
         <div class="management-grid">
           <label class="management-field">
@@ -240,35 +240,36 @@
           </label>
         </div>
         <label class="management-field">
-          <span>Title</span>
-          <input name="title" required maxlength="300" aria-label="Title" autocomplete="off">
-        </label>
-        <label class="management-field">
           <span>Description</span>
           <textarea name="description" rows="4" aria-label="Description"></textarea>
         </label>
-        <div id="create-issue-criteria"></div>
-        <div class="management-grid">
-          <label class="management-field">
-            <span>Assignee</span>
-            <select name="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
-          </label>
-          <label class="management-field">
-            <span>Sprint</span>
-            <select name="sprint" aria-label="Sprint"><option value="">No sprint</option></select>
-          </label>
-        </div>
-        <div class="management-grid">
-          <label class="management-field">
-            <span>Parent issue</span>
-            <input name="parent" aria-label="Parent issue" placeholder="Optional issue key">
-          </label>
-          <label class="management-field">
-            <span>Estimate</span>
-            <input name="estimate" type="number" min="0" step="any" aria-label="Estimate">
-          </label>
-        </div>
-        <div id="create-issue-labels"></div>
+        <details id="create-issue-details">
+          <summary>More details</summary>
+          <div class="management-form create-issue-extra">
+            <div id="create-issue-criteria"></div>
+            <div class="management-grid">
+              <label class="management-field">
+                <span>Assignee</span>
+                <select name="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
+              </label>
+              <label class="management-field">
+                <span>Sprint</span>
+                <select name="sprint" aria-label="Sprint"><option value="">No sprint</option></select>
+              </label>
+            </div>
+            <div class="management-grid">
+              <label class="management-field">
+                <span>Parent issue</span>
+                <input name="parent" aria-label="Parent issue" placeholder="Optional issue key">
+              </label>
+              <label class="management-field">
+                <span>Estimate</span>
+                <input name="estimate" type="number" min="0" step="any" aria-label="Estimate">
+              </label>
+            </div>
+            <div id="create-issue-labels"></div>
+          </div>
+        </details>
         <p id="create-issue-status" class="management-status" role="status" aria-live="polite"></p>
         <div class="management-actions">
           <button id="cancel-create-issue" class="text-button" type="button">Cancel</button>

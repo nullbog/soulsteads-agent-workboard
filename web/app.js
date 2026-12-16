@@ -1739,7 +1739,8 @@ function populateCreateIssueOptions() {
   const form = $("#create-issue-form");
   const current = snapshot.projects.find((item) => item.key === selectedProject);
   const project = form.elements.namedItem("project");
-  project.replaceChildren(h("option", { value: current.key }, `${current.key} · ${current.name}`));
+  project.value = current.key;
+  $("#create-issue-project-context").textContent = `Project: ${current.key} · ${current.name}`;
   const assignee = form.elements.namedItem("assignee");
   assignee.replaceChildren(
     h("option", { value: "", selected: true }, "Unassigned"),
@@ -1756,6 +1757,7 @@ function openCreateIssue(event) {
   createIssueOpener = { id: event.currentTarget.id, project: selectedProject, auth: authVersion };
   const form = $("#create-issue-form");
   form.reset();
+  $("#create-issue-details").open = false;
   $("#create-issue-criteria").replaceChildren(acceptanceCriteriaEditor());
   delete form.dataset.dirty;
   populateCreateIssueOptions();
@@ -2095,6 +2097,10 @@ const canCloseCreateIssue = () =>
 $("#create-issue-form").addEventListener("input", (event) => {
   event.currentTarget.dataset.dirty = "true";
 });
+// Reveal an invalid optional field before the browser tries to focus it.
+$("#create-issue-details").addEventListener("invalid", (event) => {
+  event.currentTarget.open = true;
+}, true);
 for (const id of ["close-create-issue", "cancel-create-issue"]) {
   $("#" + id).addEventListener("click", () => {
     if (canCloseCreateIssue()) createIssueDialog.close();

@@ -1302,6 +1302,23 @@ dialog::backdrop {
   display: grid;
   gap: 14px;
 }
+.create-issue-context {
+  color: var(--muted);
+  margin: .3rem 0 0;
+  overflow-wrap: anywhere;
+}
+#create-issue-details > summary {
+  cursor: pointer;
+  font-weight: 650;
+  padding-block: .6rem;
+}
+#create-issue-details > summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.create-issue-extra {
+  margin-top: .5rem;
+}
 .management-field {
   display: grid;
   gap: 6px;
