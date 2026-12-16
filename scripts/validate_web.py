@@ -719,6 +719,9 @@ def validate_project_planning(browser, origin, agent_key, cli):
             stored = cli({"op": "issue_get", "key": planned_key})["issue"]
             assert stored["description"] == "Edited with a lagging overview"
             assert stored["sprint"] == assigned_sprint
+            # A live overview can still be fetching while the save response arrives.
+            # Drain its handler before closing the context disposes the response.
+            edit_page.unroute_all(behavior="wait")
         page.get_by_role("button", name="Projects & sprints", exact=True).click()
         expect(row.get_by_role("button", name="Complete sprint")).to_be_disabled()
         row.get_by_role("button", name="View issues in sprint").click()
@@ -1081,6 +1084,7 @@ def validate(binary, screenshots, chromium):
                 validate_live_sprint_rejection(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
                 validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
+                validate_review_card_outcomes(browser, origin, management_key["api_key"], cli)
                 browser.close()
             print("PASS: Chromium desktop and mobile Workboard; project and sprint planning, issue creation and editing, stale revision rejection and live drafts, relationships, assignment, comments, worker submission and independent review, board and activity access, keyboard, layout, and sign-out")
         finally:
@@ -1137,6 +1141,46 @@ def validate_first_issue_onboarding(browser, origin, agent_key, viewer_key, cli)
         expect(empty.get_by_role("heading", name="No matching issues")).to_be_visible()
         expect(create).to_have_count(0)
         expect(page.get_by_role("button", name="New issue")).to_be_visible()
+
+
+def validate_review_card_outcomes(browser, origin, agent_key, cli):
+    project = "REVIEWS"
+    cli({"op": "project_create", "key": project, "name": "Review outcomes"})
+    cases = []
+    for verdict in (None, True, False):
+        title = f"Review fixture {len(cases) + 1}"
+        issue = cli({"op": "issue_create", "project": project, "kind": "task",
+                     "assignee": "sentinel", "title": title})
+        for state in ("ready", "in_progress"):
+            issue = cli({"op": "issue_transition", "key": issue["key"],
+                         "expected_revision": issue["revision"], "state": state})
+        issue = cli({"op": "issue_submit", "key": issue["key"], "expected_revision": issue["revision"],
+                     "summary": "Fixture checks completed",
+                     "evidence": [{"reference": "test://review-card", "summary": "Check output"}]}, "sentinel")
+        if verdict is not None:
+            issue = cli({"op": "issue_review", "key": issue["key"], "expected_revision": issue["revision"],
+                         "submission_id": issue["submission"]["id"], "approved": verdict,
+                         "note": "Fixture review"})
+        label = "Waiting for review" if verdict is None else "Approved" if verdict else "Changes requested"
+        assert issue["state"] == "in_review"
+        cases.append((issue["key"], title, label))
+    control = cli({"op": "issue_create", "project": project, "kind": "task",
+                   "assignee": "sentinel", "title": "Still in backlog"})
+    for width, height in ((1280, 800), (390, 844)):
+        with browser.new_context(viewport={"width": width, "height": height}) as context:
+            page = context.new_page()
+            page.goto(f"{origin}/?project={project}")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            for key, title, label in cases:
+                card = page.get_by_role("button", name=f"{key}: {title}", exact=True)
+                status = card.get_by_text(label, exact=True)
+                expect(status).to_be_visible()
+                expect(card).to_have_accessible_description(label)
+                colors = status.evaluate("el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]")
+                assert contrast_ratio(*colors) >= 4.5
+            card = page.get_by_role("button", name=f"{control['key']}: {control['title']}", exact=True)
+            expect(card.locator(".card-review")).to_have_count(0)
 
 
 if __name__ == "__main__":

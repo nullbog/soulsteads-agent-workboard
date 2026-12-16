@@ -777,6 +777,12 @@ function updateLeases() {
   });
 }
 function issueCard(issue) {
+  // A review outcome describes the current submission, not a workflow state.
+  const review = issue.review && issue.review.submission_id === issue.submission?.id ? issue.review : null;
+  const reviewOutcome = issue.state !== "in_review" ? null
+    : !review ? "Waiting for review"
+    : review.approved ? "Approved" : "Changes requested";
+  const reviewId = reviewOutcome ? `card-review-${issue.key}` : null;
   return h(
     "button",
     {
@@ -784,6 +790,7 @@ function issueCard(issue) {
       onClick: () => openIssue(issue.key, {fromBoardCard: true}),
       "data-focus": issue.key,
       "aria-label": `${issue.key}: ${issue.title}`,
+      "aria-describedby": reviewId,
     },
     h(
       "div",
@@ -792,6 +799,7 @@ function issueCard(issue) {
       h("span", { className: "mono" }, issue.key),
     ),
     h("div", { className: "card-title" }, issue.title),
+    reviewOutcome ? h("span", { className: "card-review", id: reviewId }, reviewOutcome) : null,
     issue.labels.length
       ? h(
           "div",
