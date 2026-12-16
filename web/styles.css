@@ -107,17 +107,11 @@ button:disabled {
   margin: 2px 4px 48px;
 }
 .brand-mark {
-  width: 35px;
+  display: block;
+  flex: none;
+  width: 36px;
   height: 36px;
-  border: 1px solid #526364;
-  border-radius: 9px;
-  text-align: center;
-  line-height: 28px;
-  font-family: Georgia, serif;
-  font-size: 32px;
-}
-.brand-mark span {
-  color: var(--chrome-accent);
+  object-fit: contain;
 }
 .brand-caption {
   display: block;
@@ -1047,8 +1041,6 @@ dialog::backdrop {
   .brand-mark {
     height: 30px;
     width: 30px;
-    font-size: 26px;
-    line-height: 23px;
   }
   .workspace-label,
   .sidebar-bottom {
