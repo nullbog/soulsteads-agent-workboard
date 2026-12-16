@@ -24,7 +24,6 @@ import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright, expect
-from validate_agent_lease_expiry import validate_agent_lease_expiry
 from validate_issue_return_focus import validate_issue_return_focus
 
 
@@ -1141,6 +1140,8 @@ def validate_first_issue_onboarding(browser, origin, agent_key, viewer_key, cli)
 
 
 if __name__ == "__main__":
+    from validate_agent_lease_expiry import validate_agent_lease_expiry
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", default="target/debug/soulsteads-workboard")
     parser.add_argument("--install-browser", action="store_true", help="Install matching Chromium before validation")
