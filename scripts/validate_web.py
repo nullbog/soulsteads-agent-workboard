@@ -1184,6 +1184,8 @@ def validate_review_card_outcomes(browser, origin, agent_key, cli):
 
 
 if __name__ == "__main__":
+    from validate_agent_lease_expiry import validate_agent_lease_expiry
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", default="target/debug/soulsteads-workboard")
     parser.add_argument("--install-browser", action="store_true", help="Install matching Chromium before validation")
@@ -1196,3 +1198,4 @@ if __name__ == "__main__":
     validate(Path(args.binary).resolve(strict=True), args.screenshots, args.chromium)
     validate_live_control_focus(Path(args.binary).resolve(strict=True), args.chromium)
     validate_issue_return_focus(Path(args.binary).resolve(strict=True), args.chromium)
+    validate_agent_lease_expiry(Path(args.binary).resolve(strict=True), args.chromium)

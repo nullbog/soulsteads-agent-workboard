@@ -57,6 +57,7 @@ let activityCursor = null;
 let activityLoaded = false;
 let serverOffset = 0;
 let metricsExpired = -1;
+const agentWorkloads = new WeakMap();
 let writerAgent = null;
 let writerAuthVersion = -1;
 let issueActionNotice = "";
@@ -686,18 +687,21 @@ function filteredIssues() {
       (!$("#sprint").value || i.sprint === $("#sprint").value),
   );
 }
-function renderMetrics() {
+function isWorkingIssue(issue) {
+  return issue.state === "in_progress" || issue.state === "in_review";
+}
+function leaseExpired(issue, now) {
+  return Boolean(issue.lease && issue.lease.expires_at * 1000 <= now);
+}
+function renderMetrics(now = Date.now() + serverOffset) {
   const issues = snapshot.issues;
-  const working = issues.filter((i) =>
-    ["in_progress", "in_review"].includes(i.state),
-  );
+  const working = issues.filter(isWorkingIssue);
+  const inFlight = working.filter((i) => !leaseExpired(i, now));
   const done = issues.filter((i) => i.state === "done").length;
   const blocked = issues.filter((i) => i.state === "blocked").length;
-  const expired = working.filter(
-    (i) => i.lease && i.lease.expires_at * 1000 <= Date.now() + serverOffset,
-  ).length;
+  const expired = working.length - inFlight.length;
   metricsExpired = expired;
-  const busy = new Set(working.map((i) => i.assignee).filter(Boolean));
+  const busy = new Set(inFlight.map((i) => i.assignee).filter(Boolean));
   const metrics = [
     [
       "Total issues",
@@ -715,7 +719,7 @@ function renderMetrics() {
     ],
     [
       "In flight",
-      working.length,
+      inFlight.length,
       `${blocked} blocked${expired ? ` · ${expired} expired ${expired === 1 ? "lease" : "leases"}` : " · progressing through the board"}`,
       "↗",
       blocked + expired > 0,
@@ -760,15 +764,22 @@ function leaseNode(lease) {
   });
 }
 function updateLeases() {
+  const now = Date.now() + serverOffset;
   if (snapshot) {
     const expired = snapshot.issues.filter(
-      (i) => i.lease && i.lease.expires_at * 1000 <= Date.now() + serverOffset,
+      (i) => isWorkingIssue(i) && leaseExpired(i, now),
     ).length;
-    if (expired !== metricsExpired) renderMetrics();
+    if (expired !== metricsExpired) renderMetrics(now);
+    if (view === "agents") {
+      document.querySelectorAll(".agent-card").forEach((card) => {
+        const workload = agentWorkloads.get(card);
+        if (workload) updateAgentWorkload(workload, now);
+      });
+    }
   }
   document.querySelectorAll("[data-expires]").forEach((node) => {
     const seconds = Math.ceil(
-      Number(node.dataset.expires) - (Date.now() + serverOffset) / 1000,
+      Number(node.dataset.expires) - now / 1000,
     );
     node.classList.toggle("expired", seconds <= 0);
     node.textContent =
@@ -903,6 +914,21 @@ function renderBoard() {
     $("#sprint").value
   );
 }
+function updateAgentWorkload(workload, now) {
+  const { active, working, status, flightCount, recovery } = workload;
+  const expired = working.filter((i) => leaseExpired(i, now)).length;
+  if (workload.expired === expired) return;
+  workload.expired = expired;
+  const inFlight = working.length - expired;
+  status.textContent = !active ? "Inactive" : inFlight ? "Working"
+    : expired ? "Awaiting recovery" : "Available";
+  status.classList.toggle("recovering", active && !inFlight && expired > 0);
+  flightCount.textContent = inFlight;
+  recovery.hidden = expired === 0;
+  recovery.textContent = expired
+    ? `${expired} expired ${expired === 1 ? "lease" : "leases"} · awaiting recovery`
+    : "";
+}
 function renderAgents() {
   const content = $("#content");
   const active = document.activeElement;
@@ -925,13 +951,14 @@ function renderAgents() {
       { className: "agent-grid" },
       snapshot.agents.map((agent) => {
         const assigned = snapshot.issues.filter((i) => i.assignee === agent.id);
-        const working = assigned.filter((i) =>
-          ["in_progress", "in_review"].includes(i.state),
-        );
+        const working = assigned.filter(isWorkingIssue);
         const open = assigned.filter(
           (i) => !["done", "canceled"].includes(i.state),
         );
-        return h(
+        const status = h("span", { className: `agent-status${agent.active ? "" : " inactive"}` });
+        const flightCount = h("strong");
+        const recovery = h("div", { className: "lease-note expired", hidden: true });
+        const card = h(
           "article",
           { className: "agent-card" },
           h(
@@ -944,15 +971,7 @@ function renderAgents() {
               h("h3", {}, agent.name),
               h("div", { className: "mono" }, agent.id),
             ),
-            h(
-              "span",
-              { className: `agent-status${agent.active ? "" : " inactive"}` },
-              agent.active
-                ? working.length
-                  ? "Working"
-                  : "Available"
-                : "Inactive",
-            ),
+            status,
           ),
           h(
             "div",
@@ -966,12 +985,13 @@ function renderAgents() {
           h(
             "div",
             { className: "workload" },
+            h("div", {}, flightCount, "in flight"),
             ...[
-              [working.length, "in flight"],
               [open.length, "open"],
               [assigned.filter((i) => i.state === "done").length, "done"],
             ].map(([n, label]) => h("div", {}, h("strong", {}, n), label)),
           ),
+          recovery,
           h(
             "div",
             { className: "agent-issues" },
@@ -993,6 +1013,8 @@ function renderAgents() {
               : null,
           ),
         );
+        agentWorkloads.set(card, { active: agent.active, working, status, flightCount, recovery });
+        return card;
       }),
     ),
   );
