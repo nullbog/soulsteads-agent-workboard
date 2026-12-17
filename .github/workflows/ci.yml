@@ -33,3 +33,34 @@ jobs:
           name: web-browser-qa
           path: artifacts/web
           if-no-files-found: ignore
+
+  macos-archive-qualification:
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - name: Build native Apple Silicon candidate
+        run: |
+          mkdir -p "$RUNNER_TEMP/workboard-macos"
+          scripts/build-macos-bundle.sh "$RUNNER_TEMP/workboard-macos"
+      - name: Verify archived executable and isolated initial operation
+        run: |
+          cd "$RUNNER_TEMP/workboard-macos"
+          shasum -a 256 -c SHA256SUMS
+          mkdir extracted
+          ditto -x -k soulsteads-agent-workboard-macos-arm64.zip extracted
+          binary="$PWD/extracted/soulsteads-agent-workboard-macos-arm64/soulsteads-workboard"
+          "$binary" --version
+          db="$RUNNER_TEMP/workboard-macos/first-run.sqlite3"
+          "$binary" --db "$db" --actor qa run '{"op":"agent_register","id":"qa","name":"Archive QA"}'
+          "$binary" --db "$db" --actor qa run '{"op":"project_create","key":"QA","name":"Archive qualification"}'
+          projects=$("$binary" --db "$db" --actor qa run '{"op":"project_list"}')
+          printf '%s\n' "$projects"
+          grep -F '"key":"QA"' <<< "$projects"
+          test -f "$db"
+          printf 'Verified macOS archive and disposable Workboard database.\n'

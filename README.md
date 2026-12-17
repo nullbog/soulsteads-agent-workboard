@@ -507,12 +507,23 @@ scripts/build-deb.sh dist/debian
 
 The package installs `soulsteads-workboard` under `/usr/bin` and preserves the release
 license and dependency notices. Install it with `sudo apt install ./dist/debian/*.deb`
-from the checkout. Installation does not create or start a service. A build
-reflects the build host’s library ABI; use one of the stated distributions for
+from the checkout. Installation does not create or start a service. A build reflects the build host’s library ABI; use one of the stated distributions for
 portable artifacts. Published releases include `.deb` packages and Linux archives
 for amd64 (x86-64) and arm64 (64-bit ARM), with one `SHA256SUMS` file. Pull requests
 and manual runs provide both `.deb` files as CI artifacts without publishing a
 release. Choose the package that matches `dpkg --print-architecture`.
+
+## macOS archive qualification
+
+The CI workflow builds a private Apple Silicon (`arm64`) archive candidate on a
+native macOS runner. It verifies the archive checksum, extracts and runs the
+packaged executable, and performs one initial project creation/read-back against
+a disposable SQLite database. The candidate archive and its `SHA256SUMS` file are
+available as a short-lived workflow artifact for review; they are not release
+assets or supported downloads. Archive creation preserves the project and
+third-party dependency notices. It does not install, register, or start a service.
+The builder is `scripts/build-macos-bundle.sh` and requires an existing scratch
+folder on an Apple Silicon Mac.
 
 ## License
 
