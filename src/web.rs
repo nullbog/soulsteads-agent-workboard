@@ -650,11 +650,13 @@ mod admin_tests {
                 assert_eq!(content_type, "image/svg+xml");
                 assert_eq!(body.as_ref(), include_bytes!("../web/favicon.svg"));
             } else {
-                assert!(
-                    std::str::from_utf8(&body)
-                        .unwrap()
-                        .contains(r#"rel="icon" type="image/svg+xml" href="/favicon.svg""#)
-                );
+                let page = std::str::from_utf8(&body).unwrap();
+                assert!(page.contains(r#"rel="icon" type="image/svg+xml" href="/favicon.svg""#));
+                if path == "/" {
+                    assert!(page.contains(
+                        r#"class="brand-mark" src="/favicon.svg" width="36" height="36" alt="""#
+                    ));
+                }
             }
         }
     }

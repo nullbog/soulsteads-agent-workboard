@@ -3,10 +3,10 @@
 //! ```text
 //! lease timeout              every word must match (title, description, labels,
 //!                            criteria, key or comments)
-//! "lease timeout"            an exact phrase
-//! sched*                     any word starting with "sched"
+//! "lease timeout"            adjacent words in order, matched by stem
+//! sched*                     prefix of a stemmed word, not its original spelling
 //! retry OR backoff           either one (OR must be upper case)
-//! -flaky  -"known issue"     exclude matches
+//! -flaky  -"known issue"     exclude from all OR alternatives
 //! state:ready kind:bug       structured filters, combined with AND
 //! assignee:none  is:actionable
 //! label:"needs review"       quote a value that contains spaces
@@ -309,7 +309,9 @@ fn add(
 ) -> Result<(), String> {
     if negated {
         if *pending_or {
-            return Err(err("OR cannot be combined with an excluded word"));
+            return Err(err(
+                "OR must be followed by a search term, not an exclusion; move the exclusion before OR or after its next term",
+            ));
         }
         excluded.push(term);
         return Ok(());
@@ -356,6 +358,26 @@ mod tests {
         assert_eq!(fts("retry OR backoff"), r#""retry" OR "backoff""#);
         assert_eq!(fts("a b OR c"), r#""a" "b" OR "c""#);
         assert_eq!(fts("or"), r#""or""#, "lower-case or is a word");
+    }
+    #[test]
+    fn exclusions_apply_to_all_or_alternatives() {
+        for q in [
+            "packing OR shipping -draft",
+            "-draft packing OR shipping",
+            "packing -draft OR shipping",
+        ] {
+            assert_eq!(fts(q), r#"("packing" OR "shipping") NOT ("draft")"#);
+        }
+        assert_eq!(
+            fts(r#"packing OR shipping -"shipping draft""#),
+            r#"("packing" OR "shipping") NOT ("shipping draft")"#
+        );
+        for q in [
+            "packing OR -draft shipping",
+            r#"packing OR -"shipping draft" shipping"#,
+        ] {
+            assert!(fails(q).contains("OR must be followed by a search term, not an exclusion"));
+        }
     }
     #[test]
     fn exclusions_become_not() {
@@ -420,7 +442,7 @@ mod tests {
         assert!(fails("a OR").contains("OR must sit between"));
         assert!(fails("OR a").contains("OR must sit between"));
         assert!(fails("a OR OR b").contains("OR must sit between"));
-        assert!(fails("a OR -b").contains("OR cannot be combined"));
+        assert!(fails("a OR -b").contains("OR must be followed by a search term"));
         assert!(fails("-flaky").contains("needs at least one word"));
         assert!(fails("-state:done lease").contains("exclusion works on words"));
         assert!(fails("---").contains("nothing searchable"));

@@ -271,7 +271,9 @@ transition map, filters, pagination, sprint rules, and error codes.
 ## Find work
 
 `issue_search` finds issues by what they say and by their fields, best match first.
-Give it a `query`, or the name of a `saved` search:
+Give it a `query`, or the name of a `saved` search. The Issue board's **Search issues**
+box is a local filter for keys, titles, descriptions, labels, and acceptance
+criteria in that project. Use `issue_search` for full-text search, including comments.
 
 ```bash
 soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:ready -flaky"}'
@@ -280,10 +282,10 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | Query | Meaning |
 | --- | --- |
 | `lease timeout` | Every word must match: title, description, labels, criteria, key or any comment. Words are stemmed, so `claims` finds `claiming`. |
-| `"lease timeout"` | An exact phrase. |
-| `sched*` | Any word starting with `sched`. |
+| `"lease timeout"` | Adjacent words in order, matched by stem. Quoting does not turn off stemming. |
+| `sched*` | Prefix on stemmed words, not literal spelling. For example, `running*` can match `Run` and `Runner`. |
 | `retry OR backoff` | Either word (`OR` in capitals). |
-| `-flaky` `-"known issue"` | Exclude matches; needs at least one word to search for. |
+| `-flaky` `-"known issue"` | Exclude matches across all alternatives. Put a positive term immediately after `OR`; for example, `packing OR shipping -draft`. |
 | `AG-12` | An issue key. |
 | `state:ready` `kind:bug` `priority:high` | Structured filters, combined with AND. Values are those of the JSON API; `in-progress` is accepted for `in_progress`. |
 | `project:AG` `sprint:ID` `parent:AG-1` `label:rust` | More filters. Quote a value with spaces: `label:"needs review"`. |
@@ -291,8 +293,9 @@ soulsteads-workboard run '{"op":"issue_search","query":"lease timeout state:read
 | `is:actionable` | Ready to start: ready, not an epic, unblocked, and with an open parent if it has one. |
 
 Each result has the `issue`, a `score` (higher is better), and a `snippet` with the
-matched words in `[brackets]`. A match in the title outranks one in the description,
-which outranks one in a comment. Results page with `offset` and `limit`, and report
+matched words in `[brackets]`. Title matches are weighted more heavily than description or comment matches.
+BM25 also considers term frequency and the amount of indexed text in each issue,
+so a description match can still rank above a title match. Results page with `offset` and `limit`, and report
 `total` and `next_offset` as `issue_list` does. A mistake is reported, not ignored: an
 unknown filter such as `statee:ready` is an error that lists the valid ones, and
 `"error:timeout"` in quotes searches for that text. User text is never passed to the

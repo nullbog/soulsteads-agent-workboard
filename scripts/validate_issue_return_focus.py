@@ -108,3 +108,133 @@ def validate_issue_return_focus(binary, chromium=None, asset=None, baseline=Fals
             finally:
                 server.terminate()
                 server.wait(timeout=10)
+
+
+def validate_live_control_focus(binary, chromium=None, asset=None, baseline=False):
+    """Keyboard controls retain their place across real peer writes."""
+    with tempfile.TemporaryDirectory(prefix="workboard-control-focus-") as folder:
+        db = str(Path(folder) / "fixture.sqlite3")
+
+        def cli(op, actor="editor", **fields):
+            result = subprocess.run(
+                [str(binary), "--db", db, "--actor", actor, "run", json.dumps({"op": op, **fields})],
+                text=True, capture_output=True, check=True,
+            )
+            return json.loads(result.stdout)["result"]
+
+        cli("agent_register", id="editor", name="Fixture editor")
+        cli("agent_register", id="peer", name="Fixture peer")
+        token = cli("api_key_create", agent="editor", label="Focus fixture")["api_key"]
+        cli("project_create", key="TEAM", name="Agents focus fixture")
+        issue = cli("issue_create", project="TEAM", kind="task", title="Hold the issue link", assignee="editor")
+        key = issue["key"]
+        with subprocess.Popen(
+            [str(binary), "--db", db, "web", "--listen", "127.0.0.1:0"],
+            text=True, stderr=subprocess.PIPE, stdout=subprocess.DEVNULL,
+        ) as server:
+            try:
+                line = server.stderr.readline()
+                assert "http://" in line, line
+                origin = "http://" + line.split("http://", 1)[1].split()[0]
+
+                def settle_frame(page):
+                    page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+
+                def peer_comment():
+                    cli("comment_add", actor="peer", key=key, body="Refresh the live board.")
+
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch(executable_path=chromium)
+                    for width, project in ((390, "NARROW"), (1280, "WIDE")):
+                        cli("project_create", key=project, name=f"Create focus fixture {width}")
+                        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+                            page = context.new_page()
+                            page.set_default_timeout(10000)
+                            if asset:
+                                def substitute(route):
+                                    response = route.fetch()
+                                    assert response.ok
+                                    route.fulfill(response=response, body=asset)
+                                page.route("**/app.js", substitute)
+                            page.goto(f"{origin}/?project=TEAM&view=agents")
+                            page.get_by_label("Workboard key", exact=True).fill(token)
+                            page.get_by_role("button", name="Connect to workboard").click()
+                            link = page.get_by_role("button", name=f"{key} · Hold the issue link", exact=True)
+                            link.focus()
+                            expect(link).to_be_focused()
+                            old = link.element_handle()
+                            settle_frame(page)
+                            expect(link).to_be_focused()
+                            assert old.evaluate("node => node.isConnected")
+                            peer_comment()
+                            page.wait_for_function("node => !node.isConnected", arg=old)
+                            if baseline:
+                                assert page.evaluate("document.activeElement === document.body")
+                            else:
+                                expect(link).to_be_focused()
+
+                            # A redraw is not a reason to move focus out of navigation.
+                            agents = page.locator('[data-view="agents"]')
+                            agents.focus()
+                            old = link.element_handle()
+                            peer_comment()
+                            page.wait_for_function("node => !node.isConnected", arg=old)
+                            expect(agents).to_be_focused()
+
+                            # If an issue is no longer shown, the Agents control is a stable fallback.
+                            link.focus()
+                            old = link.element_handle()
+                            revision = cli("issue_get", key=key)["issue"]["revision"]
+                            cli("issue_assign", key=key, expected_revision=revision, assignee=None)
+                            page.wait_for_function("node => !node.isConnected", arg=old)
+                            expect(link).to_have_count(0)
+                            if not baseline:
+                                expect(agents).to_be_focused()
+                            revision = cli("issue_get", key=key)["issue"]["revision"]
+                            cli("issue_assign", key=key, expected_revision=revision, assignee="editor")
+
+                            page.locator("#project").select_option(project)
+                            page.locator('[data-view="board"]').click()
+                            first = page.locator("#create-first-issue")
+                            form = page.get_by_role("dialog", name="Create issue")
+                            title = form.get_by_label("Title", exact=True)
+                            first.press("Enter")
+                            expect(title).to_be_focused()
+                            page.keyboard.press("Escape")
+                            expect(form).not_to_be_visible()
+                            expect(first).to_be_focused()
+
+                            first.press("Enter")
+                            title.fill("This draft should be preserved when discard is declined")
+                            old = first.element_handle()
+                            cli("sprint_create", actor="peer", project=project, name="Peer sprint")
+                            page.wait_for_function("node => !node.isConnected", arg=old)
+                            page.once("dialog", lambda dialog: dialog.dismiss())
+                            page.keyboard.press("Escape")
+                            expect(title).to_have_value("This draft should be preserved when discard is declined")
+                            page.once("dialog", lambda dialog: dialog.accept())
+                            page.keyboard.press("Escape")
+                            expect(form).not_to_be_visible()
+                            settle_frame(page)
+                            if baseline:
+                                assert page.evaluate("document.activeElement === document.body")
+                            else:
+                                expect(first).to_be_focused()
+
+                            # If a peer creates the first issue, focus the visible toolbar action.
+                            first.press("Enter")
+                            expect(title).to_be_focused()
+                            cli("issue_create", actor="peer", project=project, kind="task", title="Peer first issue")
+                            board_action = page.locator("#create-issue")
+                            expect(first).to_have_count(0)
+                            page.keyboard.press("Escape")
+                            expect(form).not_to_be_visible()
+                            expect(board_action).to_be_visible()
+                            if not baseline:
+                                expect(board_action).to_be_focused()
+                            assert len(cli("issue_list", filter={"project": project})["items"]) == 1
+                            print(f"{width}px: live Agents link and Create issue focus verified, baseline={baseline}")
+                    browser.close()
+            finally:
+                server.terminate()
+                server.wait(timeout=10)

@@ -310,12 +310,15 @@ filter, including the substring `text` match, and now also accepts `priority`.
 | Query | Meaning |
 | --- | --- |
 | `a b` | All words (implicit AND), matched in key, title, description, labels, acceptance criteria and comments |
-| `"a b"` | Phrase |
-| `a*` | Prefix |
+| `"a b"` | Adjacent words in order; inflected word forms can match |
+| `a*` | Prefix on stemmed words, not their original spelling |
 | `a OR b` | Alternatives; OR binds looser than the implicit AND, so `a b OR c` is `(a b) OR c` |
-| `-a`, `-"a b"` | Exclusion. Needs a positive word; cannot be combined with OR |
+| `-a`, `-"a b"` | Exclude matches from the whole query, including all `OR` alternatives. At least one positive term is required |
 | `project:` `kind:` `state:` `priority:` `assignee:` `label:` `sprint:` `parent:` | At most one of each. `assignee:none` means unassigned |
-| `is:actionable`, `is:unassigned` | Ready, unblocked, non-epic work whose parent (if any) is open; no assignee |
+| `is:actionable` | Ready, unblocked, non-epic work whose parent (if any) is open; can be assigned or unassigned |
+| `is:unassigned` | Has no assignee, regardless of state or blockers; equivalent to `assignee:none` |
+
+Use `project:SHIP is:actionable is:unassigned` to find work in `SHIP` that is both ready to start and has no assignee.
 
 Qualifier names and enum values are case-insensitive. Project keys are case-sensitive:
 for a project stored as `QA`, `PROJECT:QA` matches but `project:qa` does not.
@@ -323,9 +326,25 @@ Limits: 1,000 bytes, 32 terms, no control characters. Errors are `invalid` with 
 message that names the problem. Every term is quoted before it reaches SQLite FTS5,
 so `AG-12`, `NEAR(`, `AND`, `col:x` and quotes are text, never operators. Text
 uses the `porter unicode61` tokenizer: case-insensitive,
-accent-folding and stemmed. Ranking is BM25 with weights key 10, title 10, labels 5,
+accent-folding and stemmed, including inside quotes. For example, `"packing slip"`
+can match `Pack slips`, but not `Slip packing` or `Packing delivery slip`. A
+quoted exclusion such as `inventory -"packing slip"` excludes both matching
+forms. Ranking is BM25 with weights key 10, title 10, labels 5,
 description 3, criteria 2, comments 1; the score returned is its negation so that higher
-is better. Ties fall back to board order.
+is better. Weights express a preference, not a fixed field order. BM25 also
+accounts for term frequency and the length of indexed issue text. A description
+match can outrank a title match, even after only unrelated text changes. Ties
+fall back to board order.
+
+The trailing `*` matches a prefix after the tokenizer stems the search term
+and the indexed words. For example, `running*` and `run*` can both match
+`Running`, `Runningmate`, `Run`, and `Runner`. Without the star, `running`
+matches `Running` and `Run` in that example, but not `Runningmate` or `Runner`.
+
+Exclusions are global: `packing OR shipping -draft` matches either alternative
+and excludes drafts from both. You can also write `-draft packing OR shipping`.
+An exclusion cannot stand in for the next positive term after `OR`, so
+`packing OR -draft shipping` is invalid.
 
 **Board order** is priority (critical first), then creation time, then the number in the
 key, with creation order breaking any remaining tie.

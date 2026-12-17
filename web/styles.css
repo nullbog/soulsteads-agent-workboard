@@ -107,17 +107,11 @@ button:disabled {
   margin: 2px 4px 48px;
 }
 .brand-mark {
-  width: 35px;
+  display: block;
+  flex: none;
+  width: 36px;
   height: 36px;
-  border: 1px solid #526364;
-  border-radius: 9px;
-  text-align: center;
-  line-height: 28px;
-  font-family: Georgia, serif;
-  font-size: 32px;
-}
-.brand-mark span {
-  color: var(--chrome-accent);
+  object-fit: contain;
 }
 .brand-caption {
   display: block;
@@ -578,6 +572,16 @@ p {
   margin: 12px 0;
   overflow-wrap: anywhere;
 }
+.card-review {
+  display: inline-block;
+  background: #eee8f6;
+  color: var(--ink);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11px;
+  font-weight: 550;
+  margin-bottom: 6px;
+}
 .card-labels {
   display: flex;
   gap: 4px;
@@ -733,6 +737,9 @@ p {
   margin-left: auto;
   font-size: 9px;
   color: var(--green);
+}
+.agent-status.recovering {
+  color: var(--ss-danger);
 }
 .agent-status.inactive {
   color: #939994;
@@ -1047,8 +1054,6 @@ dialog::backdrop {
   .brand-mark {
     height: 30px;
     width: 30px;
-    font-size: 26px;
-    line-height: 23px;
   }
   .workspace-label,
   .sidebar-bottom {
@@ -1304,6 +1309,12 @@ dialog::backdrop {
   color: var(--ss-muted);
   font-size: 12px;
   font-weight: 650;
+}
+[data-issue-label-editor] {
+  min-inline-size: 0;
+}
+[data-issue-label-editor] li {
+  overflow-wrap: anywhere;
 }
 .management-field input,
 .management-field textarea,

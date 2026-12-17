@@ -24,7 +24,7 @@ import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright, expect
-from validate_issue_return_focus import validate_issue_return_focus
+from validate_issue_return_focus import validate_issue_return_focus, validate_live_control_focus
 
 
 def contrast_ratio(foreground: str, background: str) -> float:
@@ -47,6 +47,63 @@ def contrast_ratio(foreground: str, background: str) -> float:
     )
     light, dark = sorted((foreground_luminance, background_luminance), reverse=True)
     return (light + 0.05) / (dark + 0.05)
+
+
+def validate_assignee_filter_values(browser, origin, agent_key, cli):
+    project = "FILTER"
+    cli({"op": "agent_register", "id": "__unassigned", "name": "QA Receiving Desk"})
+    cli({"op": "agent_register", "id": "filter-worker", "name": "Normal filter worker"})
+    cli({"op": "project_create", "key": project, "name": "Assignee filter controls"})
+    assigned = cli({"op": "issue_create", "project": project, "kind": "task",
+                    "title": "Receiving desk work", "assignee": "__unassigned"})["key"]
+    unassigned = cli({"op": "issue_create", "project": project, "kind": "task",
+                      "title": "No assigned agent"})["key"]
+    normal = [
+        cli({"op": "issue_create", "project": project, "kind": "task",
+             "title": f"Worker control {index}", "assignee": "filter-worker"})["key"]
+        for index in range(7)
+    ]
+    keys = [assigned, unassigned, *normal]
+    snapshot = lambda: [cli({"op": "issue_get", "key": key})["issue"] for key in keys]
+    before = snapshot()
+    direct = cli({"op": "issue_list", "filter": {"project": project, "assignee": "__unassigned"}})
+    assert [issue["key"] for issue in direct["items"]] == [assigned]
+
+    for width in (390, 1280):
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.url)
+                    if request.method == "POST" and request.url.endswith("/api/commands") else None)
+            page.goto(f"{origin}/?project={project}")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+
+            def shows(expected):
+                expect(page.locator(".issue-card")).to_have_count(len(expected))
+                for key in expected:
+                    expect(page.get_by_role("button", name=f"{key}:", exact=False)).to_be_visible()
+
+            shows(keys)
+            board_url = page.url
+            select = page.get_by_label("Filter by agent")
+            for label, expected in (
+                ("QA Receiving Desk", [assigned]),
+                ("Unassigned", [unassigned]),
+                ("Normal filter worker", normal),
+                ("All agents", keys),
+            ):
+                select.select_option(label=label)
+                expect(select.locator("option:checked")).to_have_text(label)
+                shows(expected)
+                assert page.url == board_url
+            page.locator('[data-view="agents"]').click()
+            worker = page.locator(".agent-card").filter(has_text="Normal filter worker")
+            worker.get_by_role("button", name="View all 7 open issues").click()
+            expect(select.locator("option:checked")).to_have_text("Normal filter worker")
+            shows(normal)
+            assert not writes, writes
+    assert snapshot() == before
 
 
 def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
@@ -114,6 +171,54 @@ def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
         context.close()
 
 
+def validate_board_search_scope(browser, origin, agent_key, cli):
+    project = "SCOPE"
+    cli({"op": "project_create", "key": project, "name": "Board search scope control"})
+    criteria = cli({"op": "issue_create", "project": project, "kind": "task",
+                    "title": "Check the worksheet", "description": "Review the final table",
+                    "labels": ["checklist"], "acceptance_criteria": ["Validate the heliotrope row."]})["key"]
+    comments = cli({"op": "issue_create", "project": project, "kind": "bug",
+                    "title": "Check the page order"})["key"]
+    cli({"op": "comment_add", "key": comments, "body": "The periwinkle marker is on the second page."})
+    for query, expected in (("heliotrope", criteria), ("periwinkle", comments)):
+        result = cli({"op": "issue_search", "query": f"{query} project:{project}"})
+        assert [row["issue"]["key"] for row in result["items"]] == [expected]
+
+    for width in (390, 1280):
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.url)
+                    if request.method == "POST" and request.url.endswith("/api/commands") else None)
+            page.goto(f"{origin}/?project={project}")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            expect(page.locator(".issue-card")).to_have_count(2)
+            search = page.get_by_role("searchbox", name="Search issues")
+            expect(search).to_have_accessible_description(
+                "Filters issue keys, titles, descriptions, labels, and acceptance criteria in this project. Comments are not searched."
+            )
+            for query in ("heliotrope", "worksheet", "final table", "checklist", criteria.lower()):
+                search.fill(query)
+                expect(page.locator(".issue-card")).to_have_count(1)
+                expect(page.get_by_role("button", name=f"{criteria}:", exact=False)).to_be_visible()
+            search.fill("heliotrope")
+            kind = page.get_by_label("Filter by issue type")
+            kind.select_option("bug")
+            expect(page.get_by_role("heading", name="No matching issues")).to_be_visible()
+            kind.select_option("")
+            expect(page.get_by_role("button", name=f"{criteria}:", exact=False)).to_be_visible()
+            for query in ("periwinkle", "absent-fixture"):
+                search.fill(query)
+                expect(page.get_by_role("heading", name="No matching issues")).to_be_visible()
+                expect(page.get_by_text("Use issue_search for full-text search, including comments.", exact=False)).to_be_visible()
+            page.get_by_role("button", name="Clear filters", exact=True).click()
+            expect(page.locator(".issue-card")).to_have_count(2)
+            page.get_by_role("button", name=f"{comments}:", exact=False).click()
+            expect(page.locator("#issue-comments").get_by_text("The periwinkle marker is on the second page.", exact=True)).to_be_visible()
+            assert not writes, writes
+
+
 def validate_draft_dismissal(browser, origin, agent_key, issue_key, related_key):
     with browser.new_context(viewport={"width": 1440, "height": 1000}) as context:
         page = context.new_page()
@@ -174,6 +279,112 @@ def validate_draft_dismissal(browser, origin, agent_key, issue_key, related_key)
         expect(create).not_to_be_visible()
 
 
+def validate_literal_labels(browser, origin, agent_key, cli):
+    seed = cli({"op": "issue_create", "project": "AG", "kind": "task",
+                "title": "Fixture with comma labels", "labels": ["release,train", "logistics"]})
+    key = seed["key"]
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(origin + "/?project=AG")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        page.get_by_role("button", name="Fixture with comma labels").click()
+        issue = page.locator("#issue-dialog")
+
+        def edit():
+            issue.get_by_text("Edit issue", exact=True).click()
+
+        def save():
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as response:
+                issue.get_by_role("button", name="Save changes").click()
+            assert response.value.ok, response.value.status
+            return cli({"op": "issue_get", "key": key})["issue"]["labels"]
+
+        edit()
+        issue.get_by_label("Title", exact=True).fill("Unrelated title edit")
+        assert save() == ["release,train", "logistics"]
+        edit()
+        issue.get_by_label("New label", exact=True).fill("needs-review")
+        issue.get_by_role("button", name="Add label", exact=True).click()
+        assert save() == ["release,train", "logistics", "needs-review"]
+        edit()
+        issue.get_by_role("button", name="Remove label logistics", exact=True).click()
+        assert save() == ["release,train", "needs-review"]
+        results = cli({"op": "issue_list", "filter": {"project": "AG", "label": "release,train"}})
+        assert key in [item["key"] for item in results["items"]]
+    finally:
+        context.close()
+
+
+def validate_max_length_labels(browser, origin, agent_key, cli):
+    long_label = "W" * 100
+
+    def assert_fits(dialog, width, mode):
+        labels = dialog.get_by_role("list", name="Issue labels")
+        expect(labels.get_by_text(long_label, exact=True)).to_be_visible()
+        overflow = dialog.evaluate("el => el.scrollWidth - el.clientWidth")
+        assert overflow <= 1, f"{mode} dialog overflows by {overflow}px at {width}px"
+
+    for width, height in ((390, 844), (1280, 800)):
+        with browser.new_context(viewport={"width": width, "height": height}) as context:
+            page = context.new_page()
+            page.goto(origin + "/?project=AG")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            title = f"Maximum-width label fixture at {width}px"
+            page.get_by_role("button", name="New issue").click()
+            create = page.get_by_role("dialog", name="Create issue")
+            create.get_by_label("Title", exact=True).fill(title)
+            create.get_by_label("New label", exact=True).fill(long_label)
+            create.get_by_role("button", name="Add label", exact=True).click()
+
+            assert_fits(create, width, "Create issue")
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as written:
+                create.get_by_role("button", name="Create issue", exact=True).click()
+            assert written.value.ok, written.value.status
+            key = written.value.json()["key"]
+            assert cli({"op": "issue_get", "key": key})["issue"]["labels"] == [long_label]
+            expect(create).not_to_be_visible()
+            page.get_by_role("button", name=title).click()
+            issue = page.locator("#issue-dialog")
+            issue.get_by_text("Edit issue", exact=True).click()
+            assert_fits(issue, width, "Edit issue")
+            issue.get_by_role("button", name=f"Remove label {long_label}", exact=True).click()
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as saved:
+                issue.get_by_role("button", name="Save changes").click()
+            assert saved.value.ok, saved.value.status
+            assert cli({"op": "issue_get", "key": key})["issue"]["labels"] == []
+
+
+def validate_multiline_criteria(browser, origin, agent_key, cli):
+    first = "On a delayed shipment:\n  notify the warehouse lead"
+    second = "Record the notification time"
+    seed = cli({"op": "issue_create", "project": "AG", "kind": "task",
+                "title": "Fixture with multiline criteria", "acceptance_criteria": [first]})
+    key = seed["key"]
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(origin + "/?project=AG")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        page.get_by_role("button", name="Fixture with multiline criteria").click()
+        issue = page.locator("#issue-dialog")
+        issue.get_by_text("Edit issue", exact=True).click()
+        expect(issue.get_by_label("Criterion 1", exact=True)).to_have_value(first)
+        issue.get_by_role("button", name="Add criterion", exact=True).click()
+        next_item = issue.get_by_label("Criterion 2", exact=True)
+        expect(next_item).to_be_focused()
+        next_item.fill(second)
+        with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as response:
+            issue.get_by_role("button", name="Save changes").click()
+        assert response.value.ok, response.value.status
+        assert cli({"op": "issue_get", "key": key})["issue"]["acceptance_criteria"] == [first, second]
+    finally:
+        context.close()
+
+
 def validate_issue_management(browser, origin, agent_key, worker_key, related_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -193,12 +404,15 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         expect(dialog.get_by_role("combobox", name="Project", exact=True)).to_be_disabled()
         expect(dialog.get_by_role("combobox", name="Assignee", exact=True)).to_have_value("")
         title.fill("Browser-managed fixture")
+        dialog.get_by_label("Estimate", exact=True).fill("0.3")
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as written:
             dialog.get_by_role("button", name="Create issue", exact=True).click()
         assert written.value.ok, written.value.status
         key = written.value.json()["key"]
         expect(dialog).not_to_be_visible()
-        assert cli({"op": "issue_get", "key": key})["issue"]["title"] == "Browser-managed fixture"
+        stored = cli({"op": "issue_get", "key": key})["issue"]
+        assert stored["title"] == "Browser-managed fixture"
+        assert stored["estimate"] == 0.3
         page.get_by_role("button", name="Browser-managed fixture").click()
         issue = page.locator("#issue-dialog")
         issue.get_by_text("Edit issue", exact=True).click()
@@ -218,7 +432,9 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         issue.get_by_label("Title", exact=True).fill("Edited browser fixture")
         issue.get_by_role("button", name="Save changes").click()
         expect(issue.get_by_role("heading", name="Edited browser fixture")).to_be_visible()
-        assert cli({"op": "issue_get", "key": key})["issue"]["title"] == "Edited browser fixture"
+        stored = cli({"op": "issue_get", "key": key})["issue"]
+        assert stored["title"] == "Edited browser fixture"
+        assert stored["estimate"] == 0.3
         issue.get_by_label("Assignee", exact=True).select_option("atlas")
         issue.get_by_role("button", name="Save assignment").click()
         expect(issue.get_by_text("Assignment saved.")).to_be_visible()
@@ -445,6 +661,48 @@ def validate_viewer_is_read_only(browser, origin, viewer_key):
         context.close()
 
 
+def validate_live_comments_preserve_editor(browser, origin, agent_key, cli):
+    seed = cli({"op": "issue_create", "project": "AG", "kind": "task", "title": "Focused editor fixture"})
+    for width in (390, 1280):
+        context = browser.new_context(viewport={"width": width, "height": 844})
+        try:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.url) if request.method == "POST" else None)
+            page.goto(origin + "/?project=AG")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            page.get_by_role("button", name="Focused editor fixture").click()
+            issue = page.locator("#issue-dialog")
+            title = issue.get_by_label("Title", exact=True)
+            issue.get_by_text("Edit issue", exact=True).click()
+            title.focus()
+            original = title.element_handle()
+            comment = f"Comment while focused at {width}px"
+            cli({"op": "comment_add", "key": seed["key"], "body": comment}, "atlas")
+            expect(page.locator("#detail-stale")).to_be_visible()
+            expect(title).to_be_focused()
+            assert original.evaluate("(input) => input.isConnected && input === document.activeElement")
+            expect(title).to_have_value("Focused editor fixture")
+            close = issue.get_by_role("button", name="Close issue details", exact=True)
+            close.focus()
+            expect(issue.locator("#issue-comments").get_by_text(comment, exact=True)).to_be_visible()
+            expect(close).to_be_focused()
+
+            issue.get_by_text("Edit issue", exact=True).click()
+            title.fill("Unsubmitted editor text")
+            cli({"op": "comment_add", "key": seed["key"], "body": f"Comment while dirty at {width}px"}, "atlas")
+            expect(page.locator("#detail-stale")).to_be_visible()
+            expect(title).to_be_focused()
+            close.focus()
+            expect(title).to_have_value("Unsubmitted editor text")
+            expect(page.locator("#detail-stale")).to_be_visible()
+            assert cli({"op": "issue_get", "key": seed["key"]})["issue"]["title"] == "Focused editor fixture"
+            assert not writes
+        finally:
+            context.close()
+
+
 def validate_project_planning(browser, origin, agent_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -501,6 +759,9 @@ def validate_project_planning(browser, origin, agent_key, cli):
             stored = cli({"op": "issue_get", "key": planned_key})["issue"]
             assert stored["description"] == "Edited with a lagging overview"
             assert stored["sprint"] == assigned_sprint
+            # A live overview can still be fetching while the save response arrives.
+            # Drain its handler before closing the context disposes the response.
+            edit_page.unroute_all(behavior="wait")
         page.get_by_role("button", name="Projects & sprints", exact=True).click()
         expect(row.get_by_role("button", name="Complete sprint")).to_be_disabled()
         row.get_by_role("button", name="View issues in sprint").click()
@@ -517,6 +778,66 @@ def validate_project_planning(browser, origin, agent_key, cli):
         expect(row.get_by_text("Completed", exact=True)).to_be_visible()
         assert cli({"op": "sprint_list", "project": "PLAN"})[0]["state"] == "completed"
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    finally:
+        context.close()
+
+
+def validate_live_sprint_rejection(browser, origin, agent_key, cli):
+    sprint = cli({"op": "sprint_create", "project": "AG", "name": "Concurrent completion fixture"})
+    cli({"op": "sprint_transition", "id": sprint["id"], "state": "active"})
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        page.goto(origin + "/?project=AG")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        page.get_by_role("button", name="Projects & sprints", exact=True).click()
+        card = page.get_by_role("article", name="Concurrent completion fixture")
+        complete = card.get_by_role("button", name="Complete sprint")
+        expect(complete).to_be_enabled()
+        original_form = card.locator("form").element_handle()
+        pending = []
+        posts = []
+
+        def hold_once(route):
+            assert route.request.post_data_json == {
+                "op": "sprint_transition", "id": sprint["id"], "state": "completed",
+            }
+            pending.append(route)
+
+        def record(request):
+            if request.method == "POST" and request.url.endswith("/api/commands"):
+                posts.append(request.post_data_json)
+
+        page.on("request", record)
+        page.route("**/api/commands", hold_once, times=1)
+        with page.expect_request(lambda req: req.method == "POST" and req.url.endswith("/api/commands")):
+            complete.click()
+        created = cli({"op": "issue_create", "project": "AG", "kind": "task",
+                       "title": "Concurrent issue blocks completion", "sprint": sprint["id"]}, "atlas")
+        expect(card.get_by_text("1 open issue", exact=True)).to_be_visible()
+        expect(complete).to_be_disabled()
+        assert not original_form.evaluate("(form) => form.isConnected")
+        assert len(pending) == 1
+        upstream = pending[0].fetch(max_redirects=0)
+        assert upstream.status == 409
+        error = "finish work or move open issues out of sprint before completing"
+        assert upstream.json()["error"]["message"] == error
+        pending[0].fulfill(response=upstream)
+        notice = page.locator("#planning-status")
+        expect(notice).to_have_text(f"Concurrent completion fixture: {error}")
+        expect(notice).to_have_attribute("data-error", "true")
+        assert len(posts) == 1
+        assert cli({"op": "issue_get", "key": created["key"]})["issue"]["sprint"] == sprint["id"]
+
+        cli({"op": "issue_update", "key": created["key"], "expected_revision": 1, "clear_sprint": True})
+        expect(card.get_by_text("0 open issues", exact=True)).to_be_visible()
+        complete.click()
+        expect(card.get_by_text("Completed", exact=True)).to_be_visible()
+        expect(notice).to_have_text("Concurrent completion fixture: Completed.")
+        assert len(posts) == 2
+        page.get_by_role("combobox", name="Project", exact=True).select_option("LAB")
+        expect(notice).to_be_empty()
     finally:
         context.close()
 
@@ -782,6 +1103,8 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#auth-error")).to_contain_text("revoked")
                 assert not errors, errors
                 context.close()
+                filter_key = cli({"op": "api_key_create", "agent": "coordinator", "label": "Board search scope fixture"})
+                validate_board_search_scope(browser, origin, filter_key["api_key"], cli)
                 lab_issue = cli({"op": "issue_create", "project": "LAB", "kind": "task", "title": "Activity fixture"})
                 issue_keys = [story["key"], lab_issue["key"]]
                 for i in range(101):
@@ -790,12 +1113,19 @@ def validate(binary, screenshots, chromium):
                 validate_activity_sign_in(browser, origin, activity_key, issue_keys)
                 management_key = cli({"op": "api_key_create", "agent": "coordinator", "label": "Browser management fixture"})
                 worker_key = cli({"op": "api_key_create", "agent": "atlas", "label": "Browser work submission fixture"})
+                validate_assignee_filter_values(browser, origin, management_key["api_key"], cli)
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
+                validate_literal_labels(browser, origin, management_key["api_key"], cli)
+                validate_max_length_labels(browser, origin, management_key["api_key"], cli)
+                validate_multiline_criteria(browser, origin, management_key["api_key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
+                validate_live_comments_preserve_editor(browser, origin, management_key["api_key"], cli)
                 validate_project_planning(browser, origin, management_key["api_key"], cli)
+                validate_live_sprint_rejection(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
                 validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
+                validate_review_card_outcomes(browser, origin, management_key["api_key"], cli)
                 browser.close()
             print("PASS: Chromium desktop and mobile Workboard; project and sprint planning, issue creation and editing, stale revision rejection and live drafts, relationships, assignment, comments, worker submission and independent review, board and activity access, keyboard, layout, and sign-out")
         finally:
@@ -854,7 +1184,49 @@ def validate_first_issue_onboarding(browser, origin, agent_key, viewer_key, cli)
         expect(page.get_by_role("button", name="New issue")).to_be_visible()
 
 
+def validate_review_card_outcomes(browser, origin, agent_key, cli):
+    project = "REVIEWS"
+    cli({"op": "project_create", "key": project, "name": "Review outcomes"})
+    cases = []
+    for verdict in (None, True, False):
+        title = f"Review fixture {len(cases) + 1}"
+        issue = cli({"op": "issue_create", "project": project, "kind": "task",
+                     "assignee": "sentinel", "title": title})
+        for state in ("ready", "in_progress"):
+            issue = cli({"op": "issue_transition", "key": issue["key"],
+                         "expected_revision": issue["revision"], "state": state})
+        issue = cli({"op": "issue_submit", "key": issue["key"], "expected_revision": issue["revision"],
+                     "summary": "Fixture checks completed",
+                     "evidence": [{"reference": "test://review-card", "summary": "Check output"}]}, "sentinel")
+        if verdict is not None:
+            issue = cli({"op": "issue_review", "key": issue["key"], "expected_revision": issue["revision"],
+                         "submission_id": issue["submission"]["id"], "approved": verdict,
+                         "note": "Fixture review"})
+        label = "Waiting for review" if verdict is None else "Approved" if verdict else "Changes requested"
+        assert issue["state"] == "in_review"
+        cases.append((issue["key"], title, label))
+    control = cli({"op": "issue_create", "project": project, "kind": "task",
+                   "assignee": "sentinel", "title": "Still in backlog"})
+    for width, height in ((1280, 800), (390, 844)):
+        with browser.new_context(viewport={"width": width, "height": height}) as context:
+            page = context.new_page()
+            page.goto(f"{origin}/?project={project}")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            for key, title, label in cases:
+                card = page.get_by_role("button", name=f"{key}: {title}", exact=True)
+                status = card.get_by_text(label, exact=True)
+                expect(status).to_be_visible()
+                expect(card).to_have_accessible_description(label)
+                colors = status.evaluate("el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]")
+                assert contrast_ratio(*colors) >= 4.5
+            card = page.get_by_role("button", name=f"{control['key']}: {control['title']}", exact=True)
+            expect(card.locator(".card-review")).to_have_count(0)
+
+
 if __name__ == "__main__":
+    from validate_agent_lease_expiry import validate_agent_lease_expiry
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", nargs="?", default="target/debug/soulsteads-workboard")
     parser.add_argument("--install-browser", action="store_true", help="Install matching Chromium before validation")
@@ -865,4 +1237,6 @@ if __name__ == "__main__":
     if args.install_browser:
         subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"] + (["--with-deps"] if args.with_deps else []), check=True)
     validate(Path(args.binary).resolve(strict=True), args.screenshots, args.chromium)
+    validate_live_control_focus(Path(args.binary).resolve(strict=True), args.chromium)
     validate_issue_return_focus(Path(args.binary).resolve(strict=True), args.chromium)
+    validate_agent_lease_expiry(Path(args.binary).resolve(strict=True), args.chromium)
