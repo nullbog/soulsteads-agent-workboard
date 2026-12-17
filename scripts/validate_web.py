@@ -317,6 +317,46 @@ def validate_literal_labels(browser, origin, agent_key, cli):
         context.close()
 
 
+def validate_max_length_labels(browser, origin, agent_key, cli):
+    long_label = "W" * 100
+
+    def assert_fits(dialog, width, mode):
+        labels = dialog.get_by_role("list", name="Issue labels")
+        expect(labels.get_by_text(long_label, exact=True)).to_be_visible()
+        overflow = dialog.evaluate("el => el.scrollWidth - el.clientWidth")
+        assert overflow <= 1, f"{mode} dialog overflows by {overflow}px at {width}px"
+
+    for width, height in ((390, 844), (1280, 800)):
+        with browser.new_context(viewport={"width": width, "height": height}) as context:
+            page = context.new_page()
+            page.goto(origin + "/?project=AG")
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            title = f"Maximum-width label fixture at {width}px"
+            page.get_by_role("button", name="New issue").click()
+            create = page.get_by_role("dialog", name="Create issue")
+            create.get_by_label("Title", exact=True).fill(title)
+            create.get_by_label("New label", exact=True).fill(long_label)
+            create.get_by_role("button", name="Add label", exact=True).click()
+
+            assert_fits(create, width, "Create issue")
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as written:
+                create.get_by_role("button", name="Create issue", exact=True).click()
+            assert written.value.ok, written.value.status
+            key = written.value.json()["key"]
+            assert cli({"op": "issue_get", "key": key})["issue"]["labels"] == [long_label]
+            expect(create).not_to_be_visible()
+            page.get_by_role("button", name=title).click()
+            issue = page.locator("#issue-dialog")
+            issue.get_by_text("Edit issue", exact=True).click()
+            assert_fits(issue, width, "Edit issue")
+            issue.get_by_role("button", name=f"Remove label {long_label}", exact=True).click()
+            with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as saved:
+                issue.get_by_role("button", name="Save changes").click()
+            assert saved.value.ok, saved.value.status
+            assert cli({"op": "issue_get", "key": key})["issue"]["labels"] == []
+
+
 def validate_multiline_criteria(browser, origin, agent_key, cli):
     first = "On a delayed shipment:\n  notify the warehouse lead"
     second = "Record the notification time"
@@ -1077,6 +1117,7 @@ def validate(binary, screenshots, chromium):
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
                 validate_literal_labels(browser, origin, management_key["api_key"], cli)
+                validate_max_length_labels(browser, origin, management_key["api_key"], cli)
                 validate_multiline_criteria(browser, origin, management_key["api_key"], cli)
                 validate_management_readback(browser, origin, management_key["api_key"], cli)
                 validate_live_comments_preserve_editor(browser, origin, management_key["api_key"], cli)

@@ -1310,6 +1310,12 @@ dialog::backdrop {
   font-size: 12px;
   font-weight: 650;
 }
+[data-issue-label-editor] {
+  min-inline-size: 0;
+}
+[data-issue-label-editor] li {
+  overflow-wrap: anywhere;
+}
 .management-field input,
 .management-field textarea,
 .management-field select,
