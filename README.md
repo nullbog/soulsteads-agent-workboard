@@ -518,8 +518,8 @@ release. Choose the package that matches `dpkg --print-architecture`.
 The CI workflow builds a private Apple Silicon (`arm64`) archive candidate on a
 native macOS runner. It verifies the archive checksum, extracts and runs the
 packaged executable, and performs one initial project creation/read-back against
-a disposable SQLite database. The candidate archive and its `SHA256SUMS` file are
-available as a short-lived workflow artifact for review; they are not release
+a disposable SQLite database. CI verifies the archive and its `SHA256SUMS` file on
+the runner; they are not uploaded or retained after the job and are not release
 assets or supported downloads. Archive creation preserves the project and
 third-party dependency notices. It does not install, register, or start a service.
 The builder is `scripts/build-macos-bundle.sh` and requires an existing scratch
