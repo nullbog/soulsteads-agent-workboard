@@ -110,6 +110,42 @@ def validate_assignee_filter_values(browser, origin, agent_key, cli):
     assert snapshot() == before
 
 
+def validate_missing_project_recovery(browser, origin, agent_key):
+    context = browser.new_context(viewport={"width": 390, "height": 844})
+    try:
+        page = context.new_page()
+        overview_responses = []
+        writes = []
+
+        def record(response):
+            if "/api/overview" in response.url:
+                overview_responses.append((response.url, response.status))
+
+        page.on("response", record)
+        page.on("request", lambda request: writes.append(request.url) if request.method == "POST" else None)
+        page.goto(origin + "/?project=GAMMA")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        notice = page.locator("#project-link-recovery")
+        expect(notice).to_be_visible()
+        expect(page.locator("#connection")).to_have_text("Live")
+        expect(page.locator("#error")).to_be_hidden()
+        assert (origin + "/api/overview?project=GAMMA", 404) in overview_responses
+        assert (origin + "/api/overview", 200) in overview_responses
+        assert "GAMMA" not in page.url
+        picker = page.get_by_role("combobox", name="Project", exact=True)
+        available = picker.locator("option").evaluate_all("(options) => options.map(option => option.value)")
+        assert "AG" in available and "LAB" in available and "GAMMA" not in available
+        notice.get_by_role("button", name="Choose a project").click()
+        expect(picker).to_be_focused()
+        picker.select_option("LAB")
+        expect(page.get_by_role("button", name="Activity fixture")).to_be_visible()
+        expect(notice).to_be_hidden()
+        assert not writes
+    finally:
+        context.close()
+
+
 def validate_activity_sign_in(browser, origin, activity_key, issue_keys):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -1515,6 +1551,7 @@ def validate(binary, screenshots, chromium):
                 management_key = cli({"op": "api_key_create", "agent": "coordinator", "label": "Browser management fixture"})
                 worker_key = cli({"op": "api_key_create", "agent": "atlas", "label": "Browser work submission fixture"})
                 validate_assignee_filter_values(browser, origin, management_key["api_key"], cli)
+                validate_missing_project_recovery(browser, origin, management_key["api_key"])
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
                 validate_literal_labels(browser, origin, management_key["api_key"], cli)

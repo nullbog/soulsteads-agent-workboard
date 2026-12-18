@@ -254,7 +254,7 @@ async function api(path, key = token, admin = adminSession) {
     } catch {
       /* HTTP fallback */
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
   return response.json();
 }
@@ -453,6 +453,7 @@ function authPrompt(message = "") {
   issueActionNotice = "";
   if ($("#create-issue-dialog")?.open) $("#create-issue-dialog").close();
   $("#planning-tools").hidden = true;
+  $("#project-link-recovery").hidden = true;
   setNotice($("#planning-status"), "");
   clearIssueCreateNotice();
   for (const id of ["create-issue-form", "create-project-form", "create-sprint-form"]) {
@@ -688,10 +689,41 @@ async function refresh(initial = null) {
   const requestedAuth = authVersion;
   try {
     await discoverWriter(requestedAuth);
-    const data = initial ?? await api(overviewPath());
+    if (authVersion !== requestedAuth || selectedProject !== requestedProject) return;
+    let data = initial;
+    let linkedProjectUnavailable = false;
+    if (!data) {
+      try {
+        data = await api(overviewPath());
+      } catch (error) {
+        // Recover only an authenticated scoped overview that was genuinely
+        // missing. The unscoped endpoint renders only authorized projects.
+        if (error.status !== 404 || !requestedProject || adminSession) throw error;
+        if (authVersion !== requestedAuth || selectedProject !== requestedProject) return;
+        data = await api("/api/overview");
+        linkedProjectUnavailable = true;
+      }
+    }
     if (authVersion !== requestedAuth || selectedProject !== requestedProject)
       return;
     selectProjectWithSprintDraft(data.project || "");
+    const recovery = $("#project-link-recovery");
+    if (linkedProjectUnavailable) {
+      pendingIssue = null;
+      if ($("#issue-dialog").open) $("#issue-dialog").close();
+      detailKey = detail = null;
+      detailVersion++;
+      activityExtra = [];
+      activityCursor = null;
+      activityLoaded = false;
+      view = "board";
+      clearFilters({ writeUrl: false });
+      signature = "";
+      recovery.dataset.project = selectedProject;
+      recovery.hidden = false;
+    } else if (recovery.dataset.project !== selectedProject) {
+      recovery.hidden = true;
+    }
     serverOffset = data.server_time * 1000 - Date.now();
     const { server_time, ...content } = data;
     const nextSignature = JSON.stringify(content);
@@ -2408,6 +2440,8 @@ createIssueDialog.addEventListener("close", () => {
 $("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
 window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
 $("#sign-out").addEventListener("click", () => authPrompt());
+$("#choose-available-project").addEventListener("click", () => $("#project").focus());
+$("#project").addEventListener("change", () => { $("#project-link-recovery").hidden = true; });
 $("#refresh").addEventListener("click", () => {
   if (adminSession && view === "activity") loadAdminActivity(adminSession);
   else refresh();
