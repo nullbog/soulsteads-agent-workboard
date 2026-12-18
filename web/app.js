@@ -96,6 +96,7 @@ let pendingCreatedCard = null;
 const operations = new Map();
 const retryWindow = 23 * 60 * 60 * 1000; // The server retains keys for 24 hours.
 let detailDraft = 0;
+const detailPageRequests = new Map();
 const issueTransitions = {
   backlog: ["ready", "canceled"],
   ready: ["backlog", "in_progress", "blocked", "canceled"],
@@ -1557,37 +1558,55 @@ function issueHistory() {
     detail.activity.next_before ? detailMore("events", "Load earlier history") : null);
 }
 function detailMore(type, label) {
+  const field = type === "events" ? "activity" : "comments";
+  const container = type === "events" ? "#issue-events" : "#issue-comments";
   return h(
     "button",
     {
       className: "load-more",
+      disabled: detailPageRequests.get(field)?.version === detailVersion,
       onClick: async (event) => {
         const button = event.currentTarget;
+        if (detailPageRequests.get(field)?.version === detailVersion) return;
+        const request = { key: detailKey, version: detailVersion, cursor: detail[field].next_before };
+        const ownsFocus = document.activeElement === button;
+        const current = () => detailVersion === request.version && detailKey === request.key && detail;
+        detailPageRequests.set(field, request);
+        $(container)?.querySelector("[data-pagination-status]")?.remove();
         button.disabled = true;
-        const requested = detailKey;
-        const version = detailVersion;
-        const field = type === "events" ? "activity" : "comments";
-        const page = detail[field];
         try {
           const data = await api(
-            `/api/issues/${encodeURIComponent(requested)}/${type}?before=${page.next_before}`,
+            `/api/issues/${encodeURIComponent(request.key)}/${type}?before=${request.cursor}`,
           );
-          if (detailVersion !== version || detailKey !== requested || detail[field] !== page) return;
-          page.items = [...new Map([...page.items, ...data.items].map((item) => [item.id, item])).values()];
+          if (!current()) return;
+          const page = detail[field];
+          const currentList = $(container);
+          if (page.next_before !== request.cursor) {
+            currentList?.append(h("p", { role: "status", "data-pagination-status": "" },
+              page.next_before ? "The list changed while loading. Use the earlier-page control to continue." :
+                "The list changed while loading. There is no earlier page for this list."));
+            return;
+          }
+          page.items = [...new Map([...page.items, ...data.items].map((item) => [item.id, item])).values()]
+            .sort((a, b) => b.id - a.id);
           page.next_before = data.next_before;
+          const focused = document.activeElement === currentList?.querySelector(".load-more") ||
+            (ownsFocus && document.activeElement === document.body);
+          detailPageRequests.delete(field);
           const next = type === "events" ? issueHistory() : commentHistory();
-          const old = button.parentElement;
-          const focused = document.activeElement === button || document.activeElement === document.body;
-          old.replaceWith(next);
-          if (focused) {
+          currentList?.replaceWith(next);
+          if (focused && next.isConnected) {
             const focusTarget = next.querySelector(".load-more") || next;
             if (focusTarget === next) next.tabIndex = -1;
             focusTarget.focus({ preventScroll: true });
           }
         } catch (error) {
-          if (detailVersion === version && detailKey === requested) {
-            handleError(error);
-            button.disabled = false;
+          if (current()) handleError(error);
+        } finally {
+          if (detailPageRequests.get(field) === request) detailPageRequests.delete(field);
+          if (current() && detailPageRequests.get(field)?.version !== request.version) {
+            const currentButton = $(container)?.querySelector(".load-more");
+            if (currentButton) currentButton.disabled = false;
           }
         }
       },
