@@ -967,6 +967,7 @@ def validate_project_planning(browser, origin, agent_key, cli):
         assert cli({"op": "sprint_list", "project": "PLAN"})[0]["state"] == "completed"
         row.get_by_role("button", name="View issues in sprint").click()
         page.get_by_role("button", name="New issue").click()
+        issue_form.get_by_text("More details", exact=True).click()
         expect(issue_form.get_by_role("combobox", name="Sprint", exact=True)).to_have_value("")
         expect(issue_form.get_by_role("option", name="Browser sprint · completed")).to_have_count(0)
         page.keyboard.press("Escape")
