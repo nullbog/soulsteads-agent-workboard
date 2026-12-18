@@ -769,16 +769,22 @@ async function refresh(initial = null) {
     if (error.unauthorized) authPrompt(error.message);
     else {
       connection(false, "Disconnected");
-      $("#error").textContent =
-        `Unable to sync: ${error.message}. Showing the last received data. Retrying automatically.`;
+      const showLast = hasSelectedSnapshot();
+      $("#error").textContent = showLast
+        ? `Unable to sync: ${error.message}. Showing the last received data. Retrying automatically.`
+        : `Unable to sync this project: ${error.message}. Retrying automatically.`;
       $("#error").hidden = false;
-      if (!snapshot)
-        $("#content").replaceChildren(
-          empty(
-            "The workboard is unavailable",
-            "Check the server connection, then refresh.",
-          ),
+      const content = $("#content");
+      if (showLast && content.getAttribute("aria-busy") === "true") {
+        // A project switch replaced the board even though we still have this project's snapshot.
+        render();
+        $("#updated").textContent = "Showing last received data";
+      } else if (!showLast) {
+        content.setAttribute("aria-busy", "false");
+        content.replaceChildren(
+          empty(snapshot ? "The project is unavailable" : "The workboard is unavailable", "Check the server connection, then refresh."),
         );
+      }
     }
   } finally {
     if (authVersion === requestedAuth) {
@@ -897,7 +903,7 @@ function leaseNode(lease) {
 }
 function updateLeases() {
   const now = Date.now() + serverOffset;
-  if (snapshot) {
+  if (hasSelectedSnapshot()) {
     const expired = snapshot.issues.filter(
       (i) => isWorkingIssue(i) && leaseExpired(i, now),
     ).length;
@@ -1319,8 +1325,20 @@ function handleError(error) {
     $("#error").textContent = error.message;
   }
 }
+function hasSelectedSnapshot() {
+  return Boolean(snapshot && (snapshot.project || "") === selectedProject);
+}
+function renderProjectLoading() {
+  $("#breadcrumb").textContent = snapshot?.projects.find((project) => project.key === selectedProject)?.name
+    || selectedProject || "All work";
+  $("#updated").textContent = "Waiting for selected project";
+  $("#error").hidden = true;
+  $("#metrics").hidden = $("#section-heading").hidden = true;
+  $("#content").setAttribute("aria-busy", "true");
+  $("#content").replaceChildren(empty("Switching projects", "Loading the latest work…"));
+}
 function render() {
-  if (!snapshot) return;
+  if (!hasSelectedSnapshot()) return;
   syncManagementAccess();
   renderMetrics();
   document.querySelectorAll("[data-view]").forEach((b) => {
@@ -2409,6 +2427,8 @@ $("#create-project-form").addEventListener("submit", (event) => {
       form.reset();
       selectProjectWithSprintDraft(key);
       signature = "";
+      syncManagementAccess();
+      renderProjectLoading();
       clearFilters();
       activityExtra = [];
       activityCursor = null;
@@ -2478,9 +2498,7 @@ function switchProject(project, { sprint = "", fromHistory = false } = {}) {
   activityLoaded = false;
   activityPageRequest = null;
   if (!fromHistory && $("#issue-dialog").open) $("#issue-dialog").close();
-  $("#content").replaceChildren(
-    empty("Switching projects", "Loading the latest work…"),
-  );
+  renderProjectLoading();
   if (!fromHistory) updateUrl();
   // If the previous refresh is still pending it will discard its response. The
   // next refresh starts as soon as that request settles, without overlapping.

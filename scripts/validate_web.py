@@ -1478,10 +1478,48 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator(".issue-card").first).to_be_visible()
                 page.keyboard.press("Tab")
                 expect(page.get_by_label("Filter by agent")).to_be_focused()
+                # Delay the real selected-project response, not the Rust data.
+                switching_search = page.get_by_role("searchbox", name="Search issues")
+                def finish_project_switch_after_typing(route):
+                    response = route.fetch()
+                    assert response.ok and response.json()["project"] == "LAB"
+                    switching_search.fill("Live refresh")
+                    expect(page.get_by_role("heading", name="Switching projects")).to_be_visible()
+                    expect(page.locator("#breadcrumb")).to_have_text("Research lab")
+                    expect(page.locator(".issue-card")).to_have_count(0)
+                    expect(page.locator("#metrics")).to_be_hidden()
+                    route.fulfill(response=response)
+
+                page.route("**/api/overview?project=LAB", finish_project_switch_after_typing, times=1)
                 page.get_by_role("combobox", name="Project", exact=True).select_option("LAB")
                 expect(page.get_by_role("heading", name="No issues yet")).to_be_visible()
+                expect(switching_search).to_have_value("Live refresh")
                 page.get_by_role("combobox", name="Project", exact=True).select_option("AG")
                 expect(page.locator(".issue-card")).to_have_count(9)
+
+                # Returning to the cached project should show its board if the refresh fails.
+                project_picker = page.get_by_role("combobox", name="Project", exact=True)
+                cached_overview = "**/api/overview?project=AG"
+
+                def fail_cached_project_refresh(route):
+                    route.fulfill(status=503, json={"error": "Fixture refresh failure"})
+
+                def return_to_cached_project(route):
+                    page.route(cached_overview, fail_cached_project_refresh)
+                    project_picker.select_option("AG")
+                    route.fulfill(status=503, json={"error": "Stale fixture request"})
+
+                page.route("**/api/overview?project=LAB", return_to_cached_project, times=1)
+                project_picker.select_option("LAB")
+                expect(page.locator("#error")).to_contain_text("Showing the last received data")
+                expect(page.locator("#content")).to_have_attribute("aria-busy", "false")
+                expect(page.locator(".issue-card:visible")).to_have_count(9)
+                expect(page.locator("#metrics")).to_be_visible()
+                expect(page.locator("#updated")).to_have_text("Showing last received data")
+                page.unroute(cached_overview, fail_cached_project_refresh)
+                page.locator("#refresh").click()
+                expect(page.locator("#connection")).to_have_text("Live", timeout=10000)
+
                 # Rendering hostile issue text must not interpret markup or script.
                 assert page.locator("img[src=x]").count() == 0
                 page.get_by_role("searchbox", name="Search issues").fill("<img")
