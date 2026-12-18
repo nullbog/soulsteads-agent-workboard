@@ -14,6 +14,14 @@ uv run --locked scripts/validate_mcp.py target/release/soulsteads-workboard
 uv run --locked scripts/validate_web.py target/release/soulsteads-workboard --install-browser
 ```
 
+The Linux release build also verifies each checksummed native archive before
+handing it off. It extracts the actual archive, compares the executable with the
+native bundle, and then runs `python3 -B scripts/validate_release_first_run.py
+EXTRACTED_WORKBOARD_BINARY`. The check uses a fresh home and SQLite database,
+reads back a ready story from a separate CLI process, and verifies a newly
+issued key through the session endpoint on ephemeral loopback. It does not
+install a service, log the key, or require Cargo on `PATH` or existing credentials.
+
 Validated on Linux with Rust/Cargo 1.99.1. The Rust suite has 69 integration tests
 (3 cycle, 10 domain, 4 interface/process, 23 push, 3 review, 15 search, 4 service-installation, and 7 web/authentication tests) plus 13 unit tests. Development dependencies for the
 SDK validator are pinned in `scripts/validate_mcp.py.lock` and `scripts/validate_web.py.lock`; Rust dependencies are

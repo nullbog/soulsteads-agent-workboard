@@ -79,6 +79,15 @@ jobs:
         run: |
           sha256sum * > SHA256SUMS
           sha256sum --strict --check SHA256SUMS
+      - name: Smoke-test the extracted Linux archive
+        shell: bash
+        run: |
+          bundle_name="soulsteads-agent-workboard-linux-$(uname -m)"
+          extracted=$(mktemp -d "$RUNNER_TEMP/archive-extracted.XXXXXXXX")
+          tar -xzf "dist/$bundle_name.tar.gz" -C "$extracted"
+          archive_binary="$extracted/$bundle_name/soulsteads-workboard"
+          cmp "$archive_binary" "$RUNNER_TEMP/$bundle_name/soulsteads-workboard"
+          TMPDIR="$RUNNER_TEMP" python3 -B scripts/validate_release_first_run.py "$archive_binary"
       - name: Save Debian package for testing
         if: github.event_name != 'release'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
