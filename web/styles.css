@@ -944,6 +944,21 @@ dialog::backdrop {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.evidence-list {
+  padding-inline-start: 18px;
+  font-size: 12px;
+}
+.evidence-list li + li {
+  margin-block-start: 12px;
+}
+.evidence-list p {
+  margin: 0;
+}
+.evidence-reference {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-block: 3px;
+}
 .criteria {
   padding-left: 18px;
   font-size: 12px;

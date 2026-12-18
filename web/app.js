@@ -1294,6 +1294,29 @@ function detailSection(label, content) {
     content,
   );
 }
+function artifactUrl(reference) {
+  if (!/^https?:\/\/[^/\\]/i.test(reference) || /[\u0000-\u0020\u007f\\]/.test(reference)) return null;
+  try {
+    const url = new URL(reference);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      url.hostname && !url.username && !url.password ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+function submittedEvidence(items) {
+  return h("ul", { className: "evidence-list" }, items.map(({ reference, summary }) => {
+    const href = artifactUrl(reference);
+    return h("li", {},
+      h("p", { className: "prose" }, summary),
+      h("code", { className: "evidence-reference" }, reference),
+      href ? h("a", {
+        href, target: "_blank", rel: "noopener noreferrer",
+        "aria-label": `Open artifact: ${summary} (opens in new tab)`,
+      }, "Open artifact") : null,
+    );
+  }));
+}
 function commentHistory() {
   const items = detail.comments.items;
   return h(
@@ -1948,7 +1971,7 @@ function renderDetail() {
   if (i.submission) {
     nodes.push(detailSection("Submitted evidence", h("div", {},
       h("p", {className: "prose"}, `${i.submission.actor} · revision ${i.submission.revision}: ${i.submission.summary}`),
-      h("pre", {className: "metadata"}, JSON.stringify(i.submission.evidence, null, 2)),
+      submittedEvidence(i.submission.evidence),
       h("details", {}, h("summary", {}, "Submitted issue snapshot"), h("pre", {className: "metadata"}, JSON.stringify(i.submission.issue_snapshot, null, 2))))));
   }
   if (i.review) {

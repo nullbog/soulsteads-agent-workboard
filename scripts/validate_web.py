@@ -336,6 +336,7 @@ def validate_max_length_labels(browser, origin, agent_key, cli):
             page.get_by_role("button", name="New issue").click()
             create = page.get_by_role("dialog", name="Create issue")
             create.get_by_label("Title", exact=True).fill(title)
+            create.get_by_text("More details", exact=True).click()
             create.get_by_label("New label", exact=True).fill(long_label)
             create.get_by_role("button", name="Add label", exact=True).click()
 
@@ -869,9 +870,10 @@ def validate(binary, screenshots, chromium):
         def create(kind, title, **extra):
             return cli({"op": "issue_create", "project": "AG", "kind": kind, "title": title, **extra})
 
-        def transition(issue, state):
+        def transition(issue, state, evidence=None):
             if state in ("in_review", "done") and issue["state"] != "in_review":
-                issue = cli({"op":"issue_submit", "key":issue["key"], "expected_revision":issue["revision"], "summary":"Browser fixture result", "evidence":[{"reference":"test://browser/receipt", "summary":"Inspect fixture receipt"}]}, issue["assignee"])
+                evidence = evidence or [{"reference": "test://browser/receipt", "summary": "Inspect fixture receipt"}]
+                issue = cli({"op":"issue_submit", "key":issue["key"], "expected_revision":issue["revision"], "summary":"Browser fixture result", "evidence":evidence}, issue["assignee"])
             if state == "in_review": return issue
             if state == "done":
                 issue = cli({"op":"issue_review", "key":issue["key"], "expected_revision":issue["revision"], "submission_id":issue["submission"]["id"], "approved":True, "note":"Separate reviewer checked browser fixture"})
@@ -898,8 +900,15 @@ def validate(binary, screenshots, chromium):
         for state in ["ready", "in_progress", "in_review"]:
             review = transition(review, state)
         done = create("task", "Persist board state across restarts", assignee="forge", labels=["storage"])
+        artifact_url = "https://example.invalid/receipts/" + "a" * 140 + ".txt"
+        artifact_evidence = [
+            {"reference": artifact_url, "summary": "Open the test receipt"},
+            {"reference": "receipt/first-task.txt", "summary": "Inspect the local receipt"},
+            {"reference": "https://reviewer@example.invalid/receipt", "summary": "Reference with user information"},
+            {"reference": "test://browser/receipt", "summary": "Inspect the opaque receipt"},
+        ]
         for state in ["ready", "in_progress", "done"]:
-            done = transition(done, state)
+            done = transition(done, state, artifact_evidence)
         create("spike", "Explore agent capability-based routing", assignee="atlas", labels=["research"])
         injection = create("bug", "<img src=x onerror=alert('xss')>", description="<script>alert('unsafe')</script>")
         cli({"op": "link_add", "source": ready["key"], "target": bug["key"], "kind": "blocks"})
@@ -943,16 +952,16 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#auth-dialog")).not_to_be_visible()
                 expect(page.locator(".issue-card")).to_have_count(8)
                 expect(page.locator("#connection")).to_have_text("Live")
-                # Keep the sidebar and header on the same teal palette, with a light workspace.
+                # Keep the sidebar and header on the same navy palette, with a light workspace.
                 # The board canvas uses the Gateway palette; keep checking the rendered color.
                 expect(page.locator("body")).to_have_css("background-color", "rgb(243, 245, 247)")
-                chrome_background = "rgb(25, 43, 48)"
+                chrome_background = "rgb(19, 33, 49)"
                 sidebar = page.locator(".sidebar")
                 expect(sidebar).to_have_css("background-color", chrome_background)
                 topbar = page.locator(".topbar")
                 expect(topbar).to_have_css("background-color", chrome_background)
                 expect(page.locator("#page-title")).to_have_css("color", chrome_background)
-                expect(page.locator(".nav-item.selected")).to_have_css("background-color", "rgb(53, 69, 72)")
+                expect(page.locator(".nav-item.selected")).to_have_css("background-color", "rgb(36, 71, 64)")
                 assert page.locator(".sidebar").bounding_box()["width"] >= 220
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "desktop page overflows"
                 colors = page.evaluate("""() => {
@@ -1050,6 +1059,18 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#detail-content")).to_contain_text("Submitted evidence")
                 expect(page.locator("#detail-content")).to_contain_text("Independent review")
                 expect(page.locator("#detail-content")).to_contain_text("does not verify external outcomes")
+                evidence = page.locator("section").filter(has=page.get_by_role("heading", name="Submitted evidence", exact=True))
+                expect(evidence.get_by_role("listitem")).to_have_count(4)
+                expect(evidence.get_by_role("link")).to_have_count(1)
+                open_artifact = evidence.get_by_role("link", name="Open artifact: Open the test receipt (opens in new tab)")
+                expect(open_artifact).to_have_attribute("href", artifact_url)
+                expect(open_artifact).to_have_attribute("target", "_blank")
+                expect(open_artifact).to_have_attribute("rel", "noopener noreferrer")
+                for item in artifact_evidence:
+                    expect(evidence.get_by_text(item["reference"], exact=True)).to_be_visible()
+                page.set_viewport_size({"width": 390, "height": 844})
+                assert evidence.locator("ul").evaluate("el => el.scrollWidth <= el.clientWidth"), "long evidence URL overflows"
+                page.set_viewport_size({"width": 1440, "height": 1000})
                 page.get_by_text("Submitted issue snapshot", exact=True).click()
                 expect(page.locator("#detail-content")).to_contain_text(done["title"])
                 if screenshots:
