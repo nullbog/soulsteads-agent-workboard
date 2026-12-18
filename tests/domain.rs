@@ -502,3 +502,47 @@ fn quoted_assignee_identifiers_do_not_select_unowned_issues() {
     assert_eq!(result["total"], 1);
     assert!(result.to_string().contains("AG-1"), "{result}");
 }
+
+#[test]
+fn unchanged_issue_updates_leave_the_approved_submission_current() {
+    let mut f = Fixture::new();
+    for key in ["AG-1", "AG-2"] {
+        f.create("task", None);
+        f.state(key, "ready");
+        f.state(key, "in_progress");
+        let submission = f.state(key, "in_review");
+        let approved = f
+            .as_actor(
+                "b",
+                json!({
+                    "op":"issue_review", "key":key, "expected_revision":submission["revision"],
+                    "submission_id":submission["submission"]["id"], "approved":true,
+                    "note":"Independently approved"
+                }),
+            )
+            .unwrap();
+        let rev = approved["revision"].clone();
+        let events = f.run(json!({"op":"events", "key":key}));
+        for change in [
+            json!({"op":"issue_update", "key":key, "expected_revision":rev}),
+            json!({"op":"issue_update", "key":key, "expected_revision":rev,
+                "title":null, "description":null, "estimate":null, "parent":null, "sprint":null}),
+            json!({"op":"issue_update", "key":key, "expected_revision":rev,
+                "title":approved["title"], "priority":approved["priority"],
+                "labels":approved["labels"], "metadata":approved["metadata"],
+                "clear_estimate":true, "clear_parent":true, "clear_sprint":true}),
+        ] {
+            assert_eq!(f.run(change), approved);
+            assert_eq!(f.run(json!({"op":"events", "key":key})), events);
+        }
+        if key == "AG-1" {
+            let done = f.run(json!({"op":"issue_transition", "key":key, "expected_revision":rev, "state":"done"}));
+            assert_eq!(done["state"], "done");
+        } else {
+            let changed = f.run(json!({"op":"issue_update", "key":key, "expected_revision":rev, "description":"Changed after review"}));
+            assert_eq!(changed["state"], "in_progress");
+            assert!(changed["review"].is_null());
+            assert!(changed["submission"].is_null());
+        }
+    }
+}
