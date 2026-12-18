@@ -8,18 +8,17 @@
       name="description"
       content="A live view of the work your agents are doing."
     />
-    <title>Agent Workboard</title>
+    <title>Agent Workboard · Soulsteads</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/styles.css" />
     <script src="/app.js" defer></script>
   </head>
   <body>
-  <a class="documentation-link" href="https://github.com/soulsteads/soulsteads-agent-workboard/blob/main/docs/operations.md" rel="noreferrer">Documentation</a>
     <a class="skip-link" href="#main">Skip to workspace</a>
     <aside id="board-sidebar" class="sidebar">
       <a class="brand" href="/" aria-label="Agent Workboard home">
         <img class="brand-mark" src="/favicon.svg" width="36" height="36" alt="">
-        <span>soulsteads<span class="brand-caption">AGENT WORKBOARD</span></span>
+        <span><span class="brand-caption suite-label">Soulsteads</span><strong>Agent Workboard</strong></span>
       </a>
       <div class="workspace-label">WORKSPACE</div>
       <label class="project-label" for="project">Project</label>
@@ -28,19 +27,20 @@
       </select>
       <nav aria-label="Workspace views">
         <button class="nav-item selected" data-view="board" aria-current="page">
-          <span aria-hidden="true">▦</span> Issue board
+          <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5H19Q21 3.5 21 5.5V18.5Q21 20.5 19 20.5H5Q3 20.5 3 18.5V5.5Q3 3.5 5 3.5ZM7.5 8V14M12 8V16.5M16.5 8V11"/></svg></span> Issue board
         </button>
         <button class="nav-item" data-view="agents">
-          <span aria-hidden="true">◉</span> Agents
+          <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21V19Q4 14 12 14T20 19V21"/></svg></span> Agents
           <span id="nav-agent-count" class="nav-count">0</span>
         </button>
         <button class="nav-item" data-view="activity">
-          <span aria-hidden="true">↗</span> Activity
+          <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12H7L10 4 14 20 17 12H22"/></svg></span> Activity
         </button>
         <button class="nav-item" data-view="planning">
-          <span aria-hidden="true">▤</span> Projects &amp; sprints
+          <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3V21M8 5H15V9H8ZM12 14H21V18H12Z"/></svg></span> Projects &amp; sprints
         </button>
       </nav>
+      <a class="documentation-link" href="https://github.com/soulsteads/soulsteads-agent-workboard/blob/main/docs/operations.md" rel="noreferrer">Documentation</a>
       <div class="sidebar-bottom">
         <span class="observer-symbol" aria-hidden="true">◌</span>
         <div><span id="observer-mode">Observer mode</span><small>Agents run. You stay in the loop.</small></div>
@@ -62,7 +62,7 @@
             aria-label="Refresh workspace"
             title="Refresh workspace"
           >
-            ↻
+            <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4V10H15M20.5 10A8.6 8.6 0 1 0 20 16"/></svg>
           </button>
         </div>
       </header>
@@ -88,7 +88,7 @@
         ></section>
         <div id="filters" class="toolbar">
           <label class="search"
-            ><span aria-hidden="true">⌕</span
+            ><span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15 21 21"/></svg></span
             ><input
               id="search"
               type="search"
@@ -152,7 +152,7 @@
         </div>
         <section id="content" aria-label="Workspace content" aria-busy="true">
           <div class="empty-state">
-            <div class="empty-icon">▦</div>
+            <div class="empty-icon"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5H19Q21 3.5 21 5.5V18.5Q21 20.5 19 20.5H5Q3 20.5 3 18.5V5.5Q3 3.5 5 3.5ZM7.5 8V14M12 8V16.5M16.5 8V11"/></svg></div>
             <h2>Connecting to your workboard</h2>
             <p>Loading the latest work from your agents.</p>
           </div>
@@ -184,7 +184,7 @@
         />
         <p id="auth-error" role="alert" hidden></p>
         <button id="connect" type="submit">
-          Connect to workboard <span aria-hidden="true">→</span>
+          Connect to workboard <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12H20M14 6 20 12 14 18"/></svg></span>
         </button>
         <small
           >Agent keys stay in this browser tab. Dashboard and administrator keys are not saved.</small
@@ -199,7 +199,7 @@
           class="icon-button"
           aria-label="Close issue details"
         >
-          ×
+          <svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6 18 18M6 18 18 6"/></svg>
         </button>
       </div>
       <div id="detail-stale" class="management-panel" hidden>
@@ -214,7 +214,7 @@
           <h2 id="create-issue-title">Create issue</h2>
           <p id="create-issue-project-context" class="create-issue-context"></p>
         </div>
-        <button id="close-create-issue" class="icon-button" type="button" aria-label="Close create issue form">×</button>
+        <button id="close-create-issue" class="icon-button" type="button" aria-label="Close create issue form"><svg aria-hidden="true" focusable="false" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6 18 18M6 18 18 6"/></svg></button>
       </div>
       <form id="create-issue-form" class="management-form">
         <input type="hidden" name="project">

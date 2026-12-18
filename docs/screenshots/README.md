@@ -1,5 +1,7 @@
 # README screenshots
 
+**[Agent Workboard](../../README.md)**  /  [All guides](../guide.md)
+
 These are captures of the real, unmodified web application with a fictional agent
 team and disposable data. No production database, agent credentials, or work is
 used. The demo includes a sprint, an epic, assigned work in several states,

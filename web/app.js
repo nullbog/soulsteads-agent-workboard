@@ -22,13 +22,37 @@ const stateNames = {
   canceled: "Canceled",
 };
 const kindSymbols = {
-  epic: "ϟ",
-  story: "▤",
-  task: "✓",
-  bug: "◆",
-  subtask: "↳",
-  spike: "◇",
+  epic: "M14 2 4 14H11L10 22 20 10H13Z",
+  story: "M4 4H20V20H4ZM8 9H16M8 14H14",
+  task: "M4 12 10 18 20 6",
+  bug: "M7 7H17V15A5 5 0 0 1 7 15ZM8 3 10 7M16 3 14 7M3 10H7M17 10H21M3 17 7 15M17 15 21 17M12 12V20",
+  subtask: "M5 4V15H20M15 10 20 15 15 20",
+  spike: "M12 2 22 12 12 22 2 12Z",
 };
+const viewSymbols = {
+  board: "M5 3.5H19Q21 3.5 21 5.5V18.5Q21 20.5 19 20.5H5Q3 20.5 3 18.5V5.5Q3 3.5 5 3.5ZM7.5 8V14M12 8V16.5M16.5 8V11",
+  agents: "M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21V19Q4 14 12 14T20 19V21",
+  activity: "M2 12H7L10 4 14 20 17 12H22",
+  search: "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15 21 21",
+};
+function symbol(drawing) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "1em");
+  svg.setAttribute("height", "1em");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", drawing);
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("stroke-width", "1.9");
+  svg.append(path);
+  return svg;
+}
 const params = new URLSearchParams(location.search);
 let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
@@ -95,11 +119,11 @@ function h(tag, props = {}, ...children) {
   }
   return node;
 }
-function empty(title, message, icon = "▦", action = null) {
+function empty(title, message, icon = viewSymbols.board, action = null) {
   return h(
     "div",
     { className: "empty-state" },
-    h("div", { className: "empty-icon", "aria-hidden": "true" }, icon),
+    h("div", { className: "empty-icon", "aria-hidden": "true" }, symbol(icon)),
     h("h2", {}, title),
     h("p", {}, message),
     action,
@@ -131,7 +155,7 @@ function kindBadge(kind) {
     h(
       "span",
       { className: `kind-symbol ${kind}`, "aria-hidden": "true" },
-      kindSymbols[kind] || "◇",
+      symbol(Object.hasOwn(kindSymbols, kind) ? kindSymbols[kind] : kindSymbols.spike),
     ),
     kind,
   );
@@ -707,28 +731,28 @@ function renderMetrics(now = Date.now() + serverOffset) {
       "Total issues",
       issues.length,
       `${issues.filter((i) => i.kind === "epic").length} epics · ${issues.filter((i) => i.kind === "bug").length} bugs`,
-      "▦",
+      viewSymbols.board,
       false,
     ],
     [
       "Agents at work",
       busy.size,
       `${snapshot.agents.filter((a) => a.active).length} active agents in the workspace`,
-      "◉",
+      viewSymbols.agents,
       false,
     ],
     [
       "In flight",
       inFlight.length,
       `${blocked} blocked${expired ? ` · ${expired} expired ${expired === 1 ? "lease" : "leases"}` : " · progressing through the board"}`,
-      "↗",
+      viewSymbols.activity,
       blocked + expired > 0,
     ],
     [
       "Completed",
       done,
       `${issues.length ? Math.round((done / issues.length) * 100) : 0}% of project issues are done`,
-      "✓",
+      kindSymbols.task,
       false,
     ],
   ];
@@ -744,7 +768,7 @@ function renderMetrics(now = Date.now() + serverOffset) {
           h(
             "span",
             { className: "metric-symbol", "aria-hidden": "true" },
-            icon,
+            symbol(icon),
           ),
         ),
         h("div", { className: "metric-value" }, value),
@@ -845,7 +869,7 @@ function renderBoard() {
         canCreateIssue()
           ? "Create an issue to start tracking work in this project."
           : "Issues will appear here when an agent or a teammate creates one.",
-        "▦",
+        viewSymbols.board,
         canCreateIssue()
           ? h("button", { id: "create-first-issue", className: "management-primary",
               type: "button", onClick: openCreateIssue }, "Create issue")
@@ -859,7 +883,7 @@ function renderBoard() {
         $("#search").value.trim()
           ? "The board filters keys, titles, descriptions, labels, and acceptance criteria. Use issue_search for full-text search, including comments. Try another search or clear the filters."
           : "Try another search or clear the filters to see all project work.",
-        "⌕",
+        viewSymbols.search,
       ),
     );
   } else {
@@ -939,7 +963,7 @@ function renderAgents() {
       empty(
         "No agents registered",
         "Registered agents and their project workloads will appear here.",
-        "◉",
+        viewSymbols.agents,
       ),
     );
     if (focusedIssue) $('[data-view="agents"]')?.focus({ preventScroll: true });
@@ -1085,7 +1109,7 @@ function renderActivity() {
       empty(
         "No activity yet",
         "Claims, updates, comments and state changes will appear here as agents work.",
-        "↗",
+        viewSymbols.activity,
       ),
     );
     return;
