@@ -263,6 +263,66 @@ fn mcp_stdio_handshake_tools_resources_prompts_and_errors() {
     assert_eq!(success(&dir, "a", json!({"op":"issue_list"}))["total"], 1);
 }
 
+#[test]
+fn mcp_each_legacy_revision_keeps_discovery_and_read_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    setup(&dir);
+    for revision in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_soulsteads-workboard"))
+            .arg("--db")
+            .arg(dir.path().join("board.sqlite3"))
+            .args(["--actor", "a", "mcp"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for request in [
+            rpc(
+                0,
+                "initialize",
+                json!({"protocolVersion":revision,"capabilities":{},"clientInfo":{}}),
+            ),
+            rpc(1, "tools/list", json!({})),
+            rpc(2, "resources/read", json!({"uri":"workboard://projects"})),
+        ] {
+            writeln!(stdin, "{request}").unwrap();
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{revision}: {:?}", output.stderr);
+        assert!(output.stderr.is_empty());
+        let responses: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(responses.len(), 3);
+        assert_eq!(responses[0]["result"]["protocolVersion"], revision);
+        assert_eq!(
+            responses[1]["result"]["tools"][0]["name"],
+            "workboard_execute"
+        );
+        let resource = &responses[2]["result"]["contents"][0];
+        assert_eq!(resource["mimeType"], "application/json");
+        assert_eq!(resource["uri"], "workboard://projects");
+        assert_eq!(
+            serde_json::from_str::<Value>(resource["text"].as_str().unwrap()).unwrap(),
+            success(&dir, "a", json!({"op":"project_list"})),
+        );
+        for response in responses {
+            assert!(!response["result"].is_null(), "{revision}: {response}");
+            for field in ["resultType", "cacheScope", "ttlMs"] {
+                assert!(
+                    response["result"].get(field).is_none(),
+                    "{revision}: {response}"
+                );
+            }
+        }
+    }
+}
+
 fn modern_rpc(id: i64, method: &str, mut params: Value) -> Value {
     params["_meta"] = json!({
         "io.modelcontextprotocol/protocolVersion": "2026-07-28",
@@ -381,6 +441,12 @@ fn mcp_modern_stdio_reads_without_handshake_and_checks_live_key() {
     ] {
         assert_eq!(ask(modern_rpc(id, method, params))["error"]["code"], -32001);
     }
+    // Even ping is gated after revocation; no SDK handshake shortcut may reply.
+    assert_eq!(ask(rpc(13, "ping", json!({})))["error"]["code"], -32001);
+    assert_eq!(
+        ask(modern_rpc(14, "ping", json!({})))["error"]["code"],
+        -32001
+    );
     drop(stdin);
     assert!(child.wait_with_output().unwrap().status.success());
 }

@@ -19,6 +19,7 @@ clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 libc = "0.2"
 hmac = "0.12"
+rmcp = { version = "=3.14.0", default-features = false }
 rusqlite = { version = "0.38", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

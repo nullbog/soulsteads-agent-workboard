@@ -1,26 +1,53 @@
 //! MCP stdio transport: one JSON-RPC message per line, no stdout diagnostics.
 use crate::{Command, Store, redact_leases};
+use rmcp::ErrorData;
+use rmcp::model::{
+    CallToolResult, ContentBlock, DiscoverResult, ErrorCode, GetPromptRequestParams,
+    GetPromptResult, Implementation, InitializeResult, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, Prompt, PromptArgument,
+    PromptMessage, PromptsCapability, ProtocolVersion, ReadResourceRequestParams,
+    ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ResourcesCapability,
+    ResultType, Role, ServerCapabilities, ServerResult, Tool, ToolAnnotations, ToolsCapability,
+};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Read, Write};
 
-const MODERN_PROTOCOL: &str = "2026-07-28";
-const LEGACY_PROTOCOLS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const MODERN_PROTOCOL: ProtocolVersion = ProtocolVersion::V_2026_07_28;
+const LEGACY_PROTOCOLS: &[ProtocolVersion] = &[
+    ProtocolVersion::V_2025_11_25,
+    ProtocolVersion::V_2025_06_18,
+    ProtocolVersion::V_2025_03_26,
+    ProtocolVersion::V_2024_11_05,
+];
 const META_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
 const INSTRUCTIONS: &str = "Use workboard_execute for all operations. Register the configured actor before mutations. Discover command variants in inputSchema. Read revisions before editing; retain lease tokens from claims. This server coordinates trusted local agents.";
 
-fn supported_versions() -> impl Iterator<Item = &'static str> {
-    std::iter::once(MODERN_PROTOCOL).chain(LEGACY_PROTOCOLS.iter().copied())
+fn supported_versions() -> Vec<ProtocolVersion> {
+    std::iter::once(MODERN_PROTOCOL)
+        .chain(LEGACY_PROTOCOLS.iter().cloned())
+        .collect()
 }
 
-fn server_info() -> Value {
-    json!({"name":"soulsteads-agent-workboard","version":env!("CARGO_PKG_VERSION")})
+fn server_info() -> Implementation {
+    Implementation::new("soulsteads-agent-workboard", env!("CARGO_PKG_VERSION"))
 }
 
-fn capabilities() -> Value {
-    json!({"tools":{"listChanged":false},"resources":{"subscribe":false,"listChanged":false},"prompts":{"listChanged":false}})
+fn capabilities() -> ServerCapabilities {
+    let mut prompts = PromptsCapability::default();
+    prompts.list_changed = Some(false);
+    let mut resources = ResourcesCapability::default();
+    resources.subscribe = Some(false);
+    resources.list_changed = Some(false);
+    let mut tools = ToolsCapability::default();
+    tools.list_changed = Some(false);
+    let mut capabilities = ServerCapabilities::default();
+    capabilities.prompts = Some(prompts);
+    capabilities.resources = Some(resources);
+    capabilities.tools = Some(tools);
+    capabilities
 }
 
 pub fn command_schema() -> Value {
@@ -72,8 +99,8 @@ fn tool_schema() -> Value {
     schema["required"] = json!(["op"]);
     schema
 }
-fn rpc_error(id: Value, code: i64, message: &str) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+fn rpc_error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":ErrorData::new(ErrorCode(code), message.to_owned(), None)})
 }
 
 fn modern_request(method: &str, params: &Value) -> bool {
@@ -93,8 +120,11 @@ fn validate_modern_request(id: &Value, method: &str, params: &Value) -> Option<V
             "protocol version required in _meta",
         ));
     };
-    if version != MODERN_PROTOCOL {
-        if LEGACY_PROTOCOLS.contains(&version) {
+    if version != MODERN_PROTOCOL.as_str() {
+        if LEGACY_PROTOCOLS
+            .iter()
+            .any(|legacy| legacy.as_str() == version)
+        {
             return Some(rpc_error(
                 id.clone(),
                 -32602,
@@ -102,8 +132,7 @@ fn validate_modern_request(id: &Value, method: &str, params: &Value) -> Option<V
             ));
         }
         let mut error = rpc_error(id.clone(), -32022, "Unsupported protocol version");
-        error["error"]["data"] =
-            json!({"requested":version,"supported":supported_versions().collect::<Vec<_>>()});
+        error["error"]["data"] = json!({"requested":version,"supported":supported_versions()});
         return Some(error);
     }
     if !meta[META_CAPABILITIES].is_object()
@@ -123,41 +152,57 @@ fn validate_modern_request(id: &Value, method: &str, params: &Value) -> Option<V
     None
 }
 
-fn rpc_result(id: Value, method: &str, modern: bool, mut result: Value) -> Value {
+// Own the small Workboard admission envelope so its request IDs, legacy
+// compatibility and authentication ordering are not delegated to an SDK
+// serving loop. Use SDK results for the operation payloads and cache policy.
+fn rpc_result(id: Value, modern: bool, mut result: ServerResult) -> Value {
     if modern {
-        result["resultType"] = json!("complete");
-        if matches!(
-            method,
-            "server/discover"
-                | "tools/list"
-                | "prompts/list"
-                | "resources/list"
-                | "resources/templates/list"
-                | "resources/read"
-        ) {
-            result["ttlMs"] = json!(0);
-            result["cacheScope"] = json!("private");
-        }
+        result.fill_missing_cache_hints();
+    } else {
+        result.strip_result_type_for_legacy_peer();
+        result.strip_cache_hints_for_legacy_peer();
+    }
+    let modern_ping = modern && matches!(result, ServerResult::EmptyResult(_));
+    let mut result = serde_json::to_value(result).expect("MCP result serializes");
+    if modern_ping {
+        result["resultType"] = json!(ResultType::COMPLETE);
     }
     json!({"jsonrpc":"2.0","id":id,"result":result})
 }
 
-fn tool_result(result: Result<(Value, bool), crate::Error>) -> Value {
-    match result {
+fn tool_result(result: Result<(Value, bool), crate::Error>) -> ServerResult {
+    let result = match result {
         Ok((value, replayed)) => {
+            let text = value.to_string();
             let mut structured = json!({"result":value});
             if replayed {
                 structured["replayed"] = json!(true);
             }
-            json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":structured,"isError":false})
+            let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+            result.structured_content = Some(structured);
+            result
         }
         Err(error) => {
-            json!({"content":[{"type":"text","text":error.json().to_string()}],"structuredContent":{"error":error.json()},"isError":true})
+            let error = error.json();
+            let mut result = CallToolResult::error(vec![ContentBlock::text(error.to_string())]);
+            result.structured_content = Some(json!({"error":error}));
+            result
         }
-    }
+    };
+    ServerResult::CallToolResult(result)
 }
-fn resource(uri: &str, value: Value) -> Value {
-    json!({"contents":[{"uri":uri,"mimeType":"application/json","text":value.to_string()}]})
+
+fn resource(uri: &str, value: Value) -> ServerResult {
+    ServerResult::ReadResourceResult(ReadResourceResult::new(vec![
+        ResourceContents::text(value.to_string(), uri).with_mime_type("application/json"),
+    ]))
+}
+
+fn take_param(params: &mut Value, field: &str) -> Value {
+    params
+        .as_object_mut()
+        .and_then(|object| object.remove(field))
+        .unwrap_or(Value::Null)
 }
 
 fn resource_not_found(id: Value, modern: bool, uri: &str, legacy_message: &str) -> Value {
@@ -225,7 +270,7 @@ impl Server {
                 Err(_) => return Some(rpc_error(id, -32603, "authentication unavailable")),
             }
         }
-        let params = request.get("params").cloned().unwrap_or(json!({}));
+        let mut params = request.get("params").cloned().unwrap_or(json!({}));
         // Modern admission is request-local; legacy commands still require the
         // old handshake. Neither metadata nor discovery grants actor authority.
         let modern = modern_request(method, &params);
@@ -233,12 +278,12 @@ impl Server {
             return Some(error);
         }
         let result = match method {
-            "server/discover" => json!({
-                "supportedVersions": supported_versions().collect::<Vec<_>>(),
-                "capabilities": capabilities(),
-                "_meta": {"io.modelcontextprotocol/serverInfo":server_info()},
-                "instructions": INSTRUCTIONS,
-            }),
+            "server/discover" => {
+                let mut discover = DiscoverResult::new(supported_versions(), capabilities())
+                    .with_server_info(server_info());
+                discover.instructions = Some(INSTRUCTIONS.into());
+                ServerResult::DiscoverResult(discover)
+            }
             "initialize" => {
                 if self.initialized {
                     return Some(rpc_error(id, -32600, "already initialized"));
@@ -254,21 +299,31 @@ impl Server {
                     ));
                 }
                 let requested = params["protocolVersion"].as_str().expect("checked");
-                let protocol = if LEGACY_PROTOCOLS.contains(&requested) {
-                    requested
-                } else {
-                    LEGACY_PROTOCOLS[0]
-                };
+                let protocol = LEGACY_PROTOCOLS
+                    .iter()
+                    .find(|version| version.as_str() == requested)
+                    .unwrap_or(&LEGACY_PROTOCOLS[0])
+                    .clone();
                 self.initialized = true;
-                json!({"protocolVersion":protocol,"capabilities":capabilities(),"serverInfo":server_info(),"instructions":INSTRUCTIONS})
+                ServerResult::InitializeResult(
+                    InitializeResult::new(capabilities())
+                        .with_protocol_version(protocol)
+                        .with_server_info(server_info())
+                        .with_instructions(INSTRUCTIONS),
+                )
             }
-            "ping" => json!({}),
+            "ping" => ServerResult::EmptyResult(().into()),
             _ if !modern && !self.initialized => {
                 return Some(rpc_error(id, -32002, "initialize first"));
             }
-            "tools/list" => {
-                json!({"tools":[{"name":"workboard_execute","description":"Manage agent projects, epics, stories, tasks, bugs, subtasks, spikes, dependencies, assignments, state transitions, atomic leased claims, comments, events, boards and sprints. All mutations are attributed to the server's configured actor. Issue edits require expected_revision. Inspect the op alternatives in this schema.","inputSchema":tool_schema(),"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}}]})
-            }
+            "tools/list" => ServerResult::ListToolsResult(ListToolsResult::with_all_items(vec![
+                Tool::new(
+                    "workboard_execute",
+                    "Manage agent projects, epics, stories, tasks, bugs, subtasks, spikes, dependencies, assignments, state transitions, atomic leased claims, comments, events, boards and sprints. All mutations are attributed to the server's configured actor. Issue edits require expected_revision. Inspect the op alternatives in this schema.",
+                    tool_schema().as_object().expect("object tool schema").clone(),
+                )
+                .with_annotations(ToolAnnotations::from_raw(None, Some(false), Some(true), Some(false), Some(false))),
+            ])),
             "tools/call" => {
                 if params.get("name").and_then(Value::as_str) != Some("workboard_execute") {
                     return Some(rpc_error(id, -32602, "unknown tool"));
@@ -283,7 +338,6 @@ impl Server {
                     Some(_) => {
                         return Some(rpc_result(
                             id,
-                            method,
                             modern,
                             tool_result(Err(crate::Error::Invalid(
                                 "idempotency_key must be a string".into(),
@@ -309,16 +363,29 @@ impl Server {
                     Err(error) => tool_result(Err(crate::Error::Invalid(error.to_string()))),
                 }
             }
-            "resources/list" => {
-                json!({"resources":[{"uri":"workboard://workflow","name":"Issue workflow","mimeType":"application/json"},{"uri":"workboard://projects","name":"Projects","mimeType":"application/json"},{"uri":"workboard://agents","name":"Agents","mimeType":"application/json"}]})
-            }
-            "resources/templates/list" => {
-                json!({"resourceTemplates":[{"uriTemplate":"workboard://issues/{key}","name":"Issue context","mimeType":"application/json"},{"uriTemplate":"workboard://projects/{key}/board","name":"Project board","mimeType":"application/json"}]})
-            }
+            "resources/list" => ServerResult::ListResourcesResult(
+                ListResourcesResult::with_all_items(vec![
+                    Resource::new("workboard://workflow", "Issue workflow").with_mime_type("application/json"),
+                    Resource::new("workboard://projects", "Projects").with_mime_type("application/json"),
+                    Resource::new("workboard://agents", "Agents").with_mime_type("application/json"),
+                ]),
+            ),
+            "resources/templates/list" => ServerResult::ListResourceTemplatesResult(
+                ListResourceTemplatesResult::with_all_items(vec![
+                    ResourceTemplate::new("workboard://issues/{key}", "Issue context").with_mime_type("application/json"),
+                    ResourceTemplate::new("workboard://projects/{key}/board", "Project board").with_mime_type("application/json"),
+                ]),
+            ),
             "resources/read" => {
-                let Some(uri) = params.get("uri").and_then(Value::as_str) else {
+                // Only project fields used by Workboard. The ingress already
+                // checked modern metadata; do not let unused SDK extensions
+                // change which legacy or modern params this method accepts.
+                let Ok(read) = serde_json::from_value::<ReadResourceRequestParams>(
+                    Value::Object([("uri".into(), take_param(&mut params, "uri"))].into_iter().collect()),
+                ) else {
                     return Some(rpc_error(id, -32602, "uri required"));
                 };
+                let uri = read.uri.as_str();
                 let command = match uri {
                     "workboard://workflow" => Some(Command::Workflow {}),
                     "workboard://projects" => Some(Command::ProjectList {}),
@@ -354,22 +421,49 @@ impl Server {
                     Err(e) => return Some(rpc_error(id, -32603, &e.to_string())),
                 }
             }
-            "prompts/list" => {
-                json!({"prompts":[{"name":"work-issue","description":"Claim and complete work safely with revisions and leases","arguments":[{"name":"project","description":"Project key","required":true}]}]})
-            }
+            "prompts/list" => ServerResult::ListPromptsResult(
+                ListPromptsResult::with_all_items(vec![Prompt::new(
+                    "work-issue",
+                    Some("Claim and complete work safely with revisions and leases"),
+                    Some(vec![PromptArgument::new("project").with_description("Project key").with_required(true)]),
+                )]),
+            ),
             "prompts/get" => {
-                if params.get("name").and_then(Value::as_str) != Some("work-issue") {
+                // Keep name-first validation and the two existing error
+                // messages. Other arguments and optional extensions do not
+                // participate in Workboard's prompt selection.
+                let name = take_param(&mut params, "name");
+                let args = take_param(&mut params, "arguments");
+                let args = if args.is_object() { args } else { Value::Null };
+                let projection = Value::Object(
+                    [("name".into(), name), ("arguments".into(), args)].into_iter().collect(),
+                );
+                let Ok(prompt) = serde_json::from_value::<GetPromptRequestParams>(projection)
+                else {
+                    return Some(rpc_error(id, -32602, "unknown prompt"));
+                };
+                if prompt.name != "work-issue" {
                     return Some(rpc_error(id, -32602, "unknown prompt"));
                 }
-                let Some(project) = params.pointer("/arguments/project").and_then(Value::as_str)
+                let Some(project) = prompt
+                    .arguments
+                    .as_ref()
+                    .and_then(|args| args.get("project"))
+                    .and_then(Value::as_str)
                 else {
                     return Some(rpc_error(id, -32602, "project argument required"));
                 };
-                json!({"description":"Agent work loop","messages":[{"role":"user","content":{"type":"text","text":format!("Work on project {project}. Inspect the board and claim a ready issue using issue_claim. If claimed is null, report no available work. Read full issue context, linked dependencies and acceptance criteria. Retain the claim token, heartbeat before expiry, and use the latest revision and lease_token for edits/transitions. Use issue_submit with evidence references and current lease to enter in_review; a different actor must issue_review the submission before issue_transition to done. Workboard records review, not external outcome verification. Release interrupted work; never submit work with an expired or revoked token. Use events for handoff context.")}}]})
+                ServerResult::GetPromptResult(
+                    GetPromptResult::new(vec![PromptMessage::new_text(
+                        Role::User,
+                        format!("Work on project {project}. Inspect the board and claim a ready issue using issue_claim. If claimed is null, report no available work. Read full issue context, linked dependencies and acceptance criteria. Retain the claim token, heartbeat before expiry, and use the latest revision and lease_token for edits/transitions. Use issue_submit with evidence references and current lease to enter in_review; a different actor must issue_review the submission before issue_transition to done. Workboard records review, not external outcome verification. Release interrupted work; never submit work with an expired or revoked token. Use events for handoff context."),
+                    )])
+                    .with_description("Agent work loop"),
+                )
             }
             _ => return Some(rpc_error(id, -32601, "method not found")),
         };
-        Some(rpc_result(id, method, modern, result))
+        Some(rpc_result(id, modern, result))
     }
 }
 
