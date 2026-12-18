@@ -59,9 +59,11 @@ let adminSession = null;
 let authVersion = 0;
 let selectedProject = params.get("project") || "";
 let selectedSprint = params.get("sprint") || "";
-let view = ["board", "agents", "activity", "planning"].includes(params.get("view"))
-  ? params.get("view")
-  : "board";
+function workspaceView(query) {
+  const requested = query.get("view");
+  return ["board", "agents", "activity", "planning"].includes(requested) ? requested : "board";
+}
+let view = workspaceView(params);
 let snapshot = null;
 let signature = "";
 let refreshing = false;
@@ -211,14 +213,16 @@ function issueLink(key, title, props = {}) {
     title || key,
   );
 }
-function updateUrl() {
+function updateUrl({ push = false } = {}) {
   const url = new URL(location.href);
   url.search = "";
   if (selectedProject) url.searchParams.set("project", selectedProject);
   if (selectedSprint) url.searchParams.set("sprint", selectedSprint);
   if (view !== "board") url.searchParams.set("view", view);
   if (detailKey) url.searchParams.set("issue", detailKey);
-  history.replaceState(null, "", url);
+  if (url.href === location.href) return;
+  if (push) history.pushState(null, "", url);
+  else history.replaceState(null, "", url);
 }
 function connection(ok, text) {
   $("#connection").textContent = text;
@@ -749,13 +753,13 @@ async function refresh(initial = null) {
 function hasSelectedSprint() {
   return snapshot.sprints.some((sprint) => sprint.id === selectedSprint);
 }
-function setSprintFilter(id) {
+function setSprintFilter(id, { writeUrl = true } = {}) {
   selectedSprint = id;
   const filter = $("#sprint");
   const unavailable = filter.querySelector("[data-unavailable]");
   if (unavailable && unavailable.value !== id) unavailable.remove();
   filter.value = id;
-  updateUrl();
+  if (writeUrl) updateUrl();
 }
 function filteredIssues() {
   const search = $("#search").value.trim().toLowerCase();
@@ -1355,8 +1359,8 @@ function renderPlanning() {
       h("p", { className: "muted prose" }, `${open} open ${open === 1 ? "issue" : "issues"}`),
       sprint.goal ? h("p", { className: "prose" }, sprint.goal) : null,
       h("button", { className: "text-button", type: "button", onClick: () => {
-        clearFilters();
-        setSprintFilter(sprint.id);
+        clearFilters({ writeUrl: false });
+        setSprintFilter(sprint.id, { writeUrl: false });
         setView("board");
         $("#main").focus();
       } }, "View issues in sprint"), form);
@@ -1365,9 +1369,10 @@ function renderPlanning() {
     empty(current ? "No sprints yet" : "No projects yet", current ? "Plan a sprint to organize issues in this project." : "Create a project to start planning.")].filter(Boolean));
 }
 function setView(next) {
+  const changed = view !== next;
   view = next;
   render();
-  updateUrl();
+  updateUrl({ push: changed });
 }
 function property(label, value) {
   return h(
@@ -2261,11 +2266,11 @@ function openIssue(key, {fromBoardCard = false} = {}) {
   updateUrl();
   refreshDetail();
 }
-function clearFilters() {
+function clearFilters({ writeUrl = true } = {}) {
   ["search", "assignee", "kind"].forEach((id) => {
     $(`#${id}`).value = "";
   });
-  setSprintFilter("");
+  setSprintFilter("", { writeUrl });
 }
 $("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2372,26 +2377,48 @@ $("#refresh").addEventListener("click", () => {
   if (adminSession && view === "activity") loadAdminActivity(adminSession);
   else refresh();
 });
-$("#project").addEventListener("change", () => {
-  selectProjectWithSprintDraft($("#project").value);
+function switchProject(project, { sprint = "", fromHistory = false } = {}) {
+  selectProjectWithSprintDraft(project);
   signature = "";
   syncManagementAccess();
   setNotice($("#planning-status"), "");
   clearIssueCreateNotice();
-  clearFilters();
+  clearFilters({ writeUrl: false });
+  setSprintFilter(sprint, { writeUrl: false });
   activityExtra = [];
   activityCursor = null;
   activityLoaded = false;
   activityPageRequest = null;
-  if ($("#issue-dialog").open) $("#issue-dialog").close();
+  if (!fromHistory && $("#issue-dialog").open) $("#issue-dialog").close();
   $("#content").replaceChildren(
     empty("Switching projects", "Loading the latest work…"),
   );
-  updateUrl();
+  if (!fromHistory) updateUrl();
   // If the previous refresh is still pending it will discard its response. The
   // next refresh starts as soon as that request settles, without overlapping.
   const wait = () => (refreshing ? setTimeout(wait, 50) : refresh());
   wait();
+}
+$("#project").addEventListener("change", () => switchProject($("#project").value));
+window.addEventListener("popstate", () => {
+  const route = new URLSearchParams(location.search);
+  const project = route.get("project") || "";
+  const sprint = route.get("sprint") || "";
+  view = workspaceView(route);
+  if (!snapshot) {
+    // Keep unauthenticated navigation local until the user signs in again.
+    selectedProject = project;
+    setSprintFilter(sprint, { writeUrl: false });
+    pendingIssue = route.get("issue");
+    return;
+  }
+  if (project !== selectedProject) {
+    switchProject(project, { sprint, fromHistory: true });
+  } else {
+    setSprintFilter(sprint, { writeUrl: false });
+    updateSelectors();
+    render();
+  }
 });
 ["search", "assignee", "kind"].forEach((id) =>
   $(`#${id}`).addEventListener(id === "search" ? "input" : "change", render),

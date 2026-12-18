@@ -1353,8 +1353,16 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator(".agent-card")).to_have_count(4)
                 if screenshots:
                     page.screenshot(path=str(Path(screenshots) / "agents-desktop.png"), full_page=True)
+                page.get_by_role("button", name="Projects & sprints", exact=True).click()
+                expect(page.get_by_role("heading", name="Projects & sprints", exact=True, level=1)).to_be_visible()
                 page.get_by_role("button", name="Activity", exact=False).click()
                 expect(page.locator(".activity-list")).to_contain_text("claimed work")
+                page.go_back()
+                expect(page.get_by_role("heading", name="Projects & sprints", exact=True, level=1)).to_be_visible()
+                assert "view=planning" in page.url
+                page.go_forward()
+                expect(page.get_by_role("heading", name="Activity", exact=True, level=1)).to_be_visible()
+                assert "view=activity" in page.url
                 page.get_by_role("button", name="Issue board", exact=False).click()
                 # A real CLI mutation must become visible without pressing Refresh.
                 board = page.locator(".board")
