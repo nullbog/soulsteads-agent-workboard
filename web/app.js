@@ -377,7 +377,7 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   operation.busy = true;
   operations.set(identity, operation);
   let accepted = false;
-  const editable = [...form.querySelectorAll("input, textarea, select")].filter((input) => !input.disabled);
+  const editable = [...form.querySelectorAll("input, textarea, select, button[data-disable-while-submitting]")].filter((input) => !input.disabled);
   for (const input of editable) input.disabled = true;
   if (target) detailDraft++;
   form.dataset.saving = "true";
@@ -422,7 +422,11 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
     if (target && error.conflict) await refreshDetail();
   } finally {
     operation.busy = false;
-    for (const input of editable) input.disabled = false;
+    // If another draft delays issue readback, an accepted submission's old
+    // form must not appear editable while waiting to show the stored evidence.
+    if (!accepted || command.op !== "issue_submit") {
+      for (const input of editable) input.disabled = false;
+    }
     if (form.isConnected) {
       delete form.dataset.saving;
       form.removeAttribute("aria-busy");
@@ -1838,10 +1842,10 @@ function issueSubmissionForm(issue) {
   }, h("h4", {}, "Submit work"),
     managementField("Submission summary", h("textarea", { name: "summary", required: true, rows: 3 })),
     evidence,
-    h("button", { type: "button", className: "management-secondary", onClick: (event) => {
+    h("button", { type: "button", "data-disable-while-submitting": "", className: "management-secondary", onClick: (event) => {
       if (evidence.children.length >= 64) return;
       const row = evidenceFields();
-      row.append(h("button", { type: "button", className: "text-button", onClick: () => {
+      row.append(h("button", { type: "button", "data-disable-while-submitting": "", className: "text-button", onClick: () => {
         row.remove();
         addEvidence.disabled = false;
         addEvidence.focus();
