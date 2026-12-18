@@ -12,7 +12,7 @@
 use crate::store::Error;
 use rusqlite::{Connection, TransactionBehavior};
 
-pub const VERSION: i64 = 5;
+pub const VERSION: i64 = 6;
 
 /// Document fields exposed as virtual generated columns of `issues`.
 const ISSUE_COLUMNS: &[(&str, &str)] = &[
@@ -94,14 +94,19 @@ CREATE INDEX IF NOT EXISTS issue_labels_issue ON issue_labels(issue);
 ";
 
 /// The values of one FTS row, built from `src`: a row alias or `new`.
+/// An internal U+001F token separates entries without combining their phrases.
+/// The query parser rejects that control code; raw text cannot supply separators.
 fn fts_values(src: &str) -> String {
     format!(
         "{src}.rowid, {src}.id,
-         json_extract({src}.doc,'$.title'),
-         json_extract({src}.doc,'$.description'),
-         (SELECT COALESCE(group_concat(value,' '),'') FROM json_each({src}.doc,'$.labels')),
-         (SELECT COALESCE(group_concat(value,char(10)),'') FROM json_each({src}.doc,'$.acceptance_criteria')),
-         (SELECT COALESCE(group_concat(body,char(10)),'') FROM comments WHERE issue={src}.id)"
+         replace(json_extract({src}.doc,'$.title'),char(31),' '),
+         replace(json_extract({src}.doc,'$.description'),char(31),' '),
+         (SELECT COALESCE(group_concat(replace(value,char(31),' '),' ' || char(31) || ' '),'')
+            FROM json_each({src}.doc,'$.labels')),
+         (SELECT COALESCE(group_concat(replace(value,char(31),' '),char(10) || char(31) || char(10)),'')
+            FROM json_each({src}.doc,'$.acceptance_criteria')),
+         (SELECT COALESCE(group_concat(replace(body,char(31),' '),char(10) || char(31) || char(10) ORDER BY id),'')
+            FROM comments WHERE issue={src}.id)"
     )
 }
 const FTS_COLUMNS: &str = "rowid,key,title,description,labels,criteria,comments";
@@ -192,12 +197,24 @@ pub fn migrate(conn: &mut Connection) -> Result<(), Error> {
             label TEXT NOT NULL,
             PRIMARY KEY(label,issue)) WITHOUT ROWID;",
     )?;
+    if version < 6 {
+        // Rebuild only derived search state, never the stored board documents.
+        // Drop the old triggers before recreating the index so all future
+        // inserts and updates use the same entry boundaries as the backfill.
+        tx.execute_batch(
+            "DROP TRIGGER IF EXISTS issues_fts_insert;
+             DROP TRIGGER IF EXISTS issues_fts_update;
+             DROP TRIGGER IF EXISTS issues_fts_delete;
+             DROP TRIGGER IF EXISTS comments_fts_insert;
+             DROP TABLE IF EXISTS issue_fts;",
+        )?;
+    }
     let fresh_fts = !exists(&tx, "table", "issue_fts")?;
     // Porter stemming lets "claiming" find "claim"; prefix indexes keep `claim*` fast.
     tx.execute_batch(
         "CREATE VIRTUAL TABLE IF NOT EXISTS issue_fts USING fts5(
             key,title,description,labels,criteria,comments,
-            tokenize='porter unicode61',prefix='2 3');",
+            tokenize='porter unicode61 tokenchars ''\u{1f}''',prefix='2 3');",
     )?;
     tx.execute_batch(INDEXES)?;
     // Backfill before the triggers exist, so no row is indexed twice.

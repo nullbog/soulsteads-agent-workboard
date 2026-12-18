@@ -876,7 +876,12 @@ fn issue_query(
                 "issues i JOIN issue_fts ON issue_fts.rowid=i.rowid",
                 "issue_fts MATCH ?",
                 format!("score DESC, {BOARD_ORDER}"),
-                format!(", -{RANKING} AS score, snippet(issue_fts,-1,'[',']','…',14) AS snip"),
+                // The internal FTS entry boundary is not display text.
+                format!(
+                    ", -{RANKING} AS score, replace(replace(replace(
+                     snippet(issue_fts,-1,'[',']','…',14),char(31)||char(10),''),
+                     char(31)||' ',''),char(31),'') AS snip"
+                ),
             )
         }
         None => (

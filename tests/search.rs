@@ -64,6 +64,136 @@ fn create(s: &mut Store, project: &str, title: &str, extra: Value) -> String {
     run(s, "ann", c)["key"].as_str().unwrap().to_owned()
 }
 
+#[test]
+fn phrases_respect_entry_boundaries_without_changing_stored_rows() {
+    let (dir, mut store) = board();
+    let split = create(&mut store, "AG", "Inventory split comments", json!({}));
+    let criteria = create(
+        &mut store,
+        "AG",
+        "Inventory split criteria",
+        json!({"acceptance_criteria":["Check saffron","Ledger is current"]}),
+    );
+    let labels = create(
+        &mut store,
+        "AG",
+        "Inventory split labels",
+        json!({"labels":["saffron","ledger"]}),
+    );
+    let actual = create(
+        &mut store,
+        "AG",
+        "Inventory genuine phrase",
+        json!({"acceptance_criteria":["Check saffron\n  ledger"]}),
+    );
+    run(
+        &mut store,
+        "ann",
+        json!({"op":"comment_add","key":split,"body":"Count the saffron"}),
+    );
+    run(
+        &mut store,
+        "bob",
+        json!({"op":"comment_add","key":split,"body":"Ledger is current"}),
+    );
+    run(
+        &mut store,
+        "ann",
+        json!({"op":"filter_save","name":"phrase_fixture","query":r#""saffron ledger" project:AG"#}),
+    );
+    let database = dir.path().join("s.sqlite3");
+    drop(store);
+    let conn = Connection::open(&database).unwrap();
+    let read = |sql: &str| {
+        conn.query_row(sql, [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    let docs = read("SELECT json_group_array(doc) FROM (SELECT doc FROM issues ORDER BY id)");
+    let comments =
+        read("SELECT json_group_array(body) FROM (SELECT body FROM comments ORDER BY id)");
+    let saved = read("SELECT query FROM saved_filters WHERE name='phrase_fixture'");
+
+    // Use a v5-derived index on the same raw rows to exercise the real upgrade.
+    conn.execute_batch(
+        "DROP TABLE issue_fts;
+         CREATE VIRTUAL TABLE issue_fts USING fts5(
+             key,title,description,labels,criteria,comments,tokenize='porter unicode61',prefix='2 3');
+         INSERT INTO issue_fts(rowid,key,title,description,labels,criteria,comments)
+         SELECT rowid,id,json_extract(doc,'$.title'),json_extract(doc,'$.description'),
+           (SELECT group_concat(value,' ') FROM json_each(doc,'$.labels')),
+           (SELECT group_concat(value,char(10)) FROM json_each(doc,'$.acceptance_criteria')),
+           (SELECT group_concat(body,char(10)) FROM comments WHERE issue=issues.id)
+         FROM issues;
+         PRAGMA user_version=5;",
+    )
+    .unwrap();
+    assert_eq!(
+        conn.query_row(
+            "SELECT count(*) FROM issue_fts WHERE issue_fts MATCH ?",
+            [r#""saffron ledger""#],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap(),
+        4
+    );
+
+    let mut store = Store::open(database).unwrap();
+    assert_eq!(
+        read("SELECT json_group_array(doc) FROM (SELECT doc FROM issues ORDER BY id)"),
+        docs
+    );
+    assert_eq!(
+        read("SELECT json_group_array(body) FROM (SELECT body FROM comments ORDER BY id)"),
+        comments
+    );
+    assert_eq!(
+        read("SELECT query FROM saved_filters WHERE name='phrase_fixture'"),
+        saved
+    );
+    assert_eq!(
+        search(&mut store, r#""saffron ledger""#),
+        std::slice::from_ref(&actual)
+    );
+    assert_eq!(
+        keys(&run(
+            &mut store,
+            "ann",
+            json!({"op":"issue_search","saved":"phrase_fixture"})
+        )),
+        std::slice::from_ref(&actual)
+    );
+    let mut want = vec![split.clone(), criteria, labels];
+    want.sort();
+    let mut exclusions = search(&mut store, r#"inventory -"saffron ledger""#);
+    exclusions.sort();
+    assert_eq!(exclusions, want);
+    let and = run(
+        &mut store,
+        "ann",
+        json!({"op":"issue_search","query":"saffron ledger"}),
+    );
+    assert_eq!(and["total"], 4);
+    assert!(
+        and["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| !hit["snippet"].as_str().unwrap().contains('\u{1f}'))
+    );
+    assert!(
+        query::parse("saffron\u{1f}ledger")
+            .unwrap_err()
+            .contains("control")
+    );
+    run(
+        &mut store,
+        "bob",
+        json!({"op":"comment_add","key":split,"body":"Verify the saffron ledger"}),
+    );
+    let after = search(&mut store, r#""saffron ledger""#);
+    assert!(after.contains(&split) && after.contains(&actual));
+}
+
 // ----------------------------------------------- equivalence with the old filter
 
 /// The pre-index algorithm, kept here as an independent oracle: load everything,

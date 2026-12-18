@@ -442,7 +442,11 @@ fn cross_project_integrity_priorities_and_future_schema_rejection() {
     assert_eq!(claimed["priority"], "critical");
     f.err(json!({"op":"issue_heartbeat","key":claimed["key"],"lease_token":claimed["lease"]["token"],"lease_seconds":0}),"invalid");
     let conn = rusqlite::Connection::open(f.dir.path().join("test.sqlite3")).unwrap();
-    conn.pragma_update(None, "user_version", 6).unwrap();
+    let current_version: i64 = conn
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    conn.pragma_update(None, "user_version", current_version + 1)
+        .unwrap();
     assert!(matches!(
         Store::open(f.dir.path().join("test.sqlite3")),
         Err(Error::Invalid(_))
