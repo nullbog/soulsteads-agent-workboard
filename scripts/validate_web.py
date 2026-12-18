@@ -909,6 +909,7 @@ def validate_project_planning(browser, origin, agent_key, cli):
         expect(page.get_by_role("button", name=f"{planned_key}: Planned browser work", exact=True)).to_be_visible()
         page.get_by_role("button", name="New issue").click()
         issue_form.get_by_label("Title", exact=True).fill("Created outside the sprint")
+        issue_form.get_by_text("More details", exact=True).click()
         issue_form.get_by_role("combobox", name="Sprint", exact=True).select_option("")
         with page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/commands")) as outside:
             issue_form.get_by_role("button", name="Create issue", exact=True).click()
