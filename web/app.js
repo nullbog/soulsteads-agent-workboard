@@ -974,7 +974,9 @@ function renderBoard() {
         ),
       );
     }
+    const boardHadFocus = document.activeElement === $(".board");
     $("#content").replaceChildren(board);
+    if (boardHadFocus) board.focus({ preventScroll: true });
     board.scrollLeft = oldScroll;
     if (focused) {
       const card = Array.from(board.querySelectorAll("[data-focus]"))

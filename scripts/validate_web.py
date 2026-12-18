@@ -1355,8 +1355,15 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator(".activity-list")).to_contain_text("claimed work")
                 page.get_by_role("button", name="Issue board", exact=False).click()
                 # A real CLI mutation must become visible without pressing Refresh.
+                board = page.locator(".board")
+                board.focus()
+                board.evaluate("board => board.scrollLeft = 90")
+                old_scroll = board.evaluate("board => board.scrollLeft")
+                assert old_scroll > 0
                 live = create("task", "Live refresh integration evidence", labels=["browser-test"])
                 expect(page.get_by_role("button", name=f"{live['key']}: {live['title']}", exact=True)).to_be_visible(timeout=10000)
+                expect(board).to_be_focused()
+                assert board.evaluate("board => board.scrollLeft") == old_scroll
                 search = page.get_by_role("searchbox", name="Search issues")
                 search.fill("nothing-matches-10487")
                 expect(page.get_by_role("heading", name="No matching issues")).to_be_visible()
