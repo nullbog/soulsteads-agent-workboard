@@ -1389,6 +1389,7 @@ fn execute(tx: &Transaction<'_>, actor: &str, c: Command) -> Result<Value> {
             {
                 return Err(invalid("cannot set and clear the same field"));
             }
+            let before = i.clone();
             if let Some(v) = title {
                 i.title = v;
             }
@@ -1419,12 +1420,26 @@ fn execute(tx: &Transaction<'_>, actor: &str, c: Command) -> Result<Value> {
             }
             if clear_sprint {
                 i.sprint = None;
-            } else if sprint.is_some() {
+            } else if sprint.is_some() && sprint != i.sprint {
                 let s: Sprint = get(tx, "sprints", sprint.as_deref().expect("checked"))?;
                 if s.state == SprintState::Completed {
                     return Err(conflict("cannot attach work to a completed sprint"));
                 }
                 i.sprint = sprint;
+            }
+            // Retry of identical reviewed content must not invalidate approval,
+            // advance the revision, or append a misleading audit event.
+            if i.title == before.title
+                && i.description == before.description
+                && i.acceptance_criteria == before.acceptance_criteria
+                && i.priority == before.priority
+                && i.labels == before.labels
+                && i.estimate == before.estimate
+                && i.parent == before.parent
+                && i.sprint == before.sprint
+                && i.metadata == before.metadata
+            {
+                return Ok(serde_json::to_value(&i)?);
             }
             validate_issue(tx, &i)?;
             if !i.state.terminal() {

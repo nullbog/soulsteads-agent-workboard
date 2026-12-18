@@ -121,7 +121,7 @@ fn rejected_or_changed_evidence_cannot_authorize_closure_and_retry_is_stable() {
         if !approve {
             assert!(execute(&mut s, "worker", json!({"op":"issue_transition","key":"RV-1","expected_revision":reviewed["revision"],"state":"done"})).is_err());
         }
-        let changed = execute(&mut s, "worker", json!({"op":"issue_update","key":"RV-1","expected_revision":reviewed["revision"],"title":"Changed acceptance context"})).unwrap();
+        let changed = execute(&mut s, "worker", json!({"op":"issue_update","key":"RV-1","expected_revision":reviewed["revision"],"title":format!("Changed acceptance context ({approve})")})).unwrap();
         assert_eq!(changed["state"], "in_progress");
         assert!(changed["submission"].is_null() && changed["review"].is_null());
         assert!(execute(&mut s, "worker", json!({"op":"issue_transition","key":"RV-1","expected_revision":changed["revision"],"state":"done"})).is_err());

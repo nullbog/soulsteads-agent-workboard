@@ -42,6 +42,7 @@ and at most 100000 bytes. Description may be empty.
 `issue_update` can replace `title`, `description`, `acceptance_criteria`, `priority`,
 `labels`, `estimate`, `parent`, `sprint`, `metadata`. Arrays and metadata are replaced,
 not merged. Omitted fields and null optional update fields remain unchanged.
+An update that leaves every editable field unchanged keeps the current revision, submission, and review.
 `clear_estimate`, `clear_parent`, `clear_sprint` explicitly remove nullable values;
 setting and clearing a field simultaneously is invalid. Key, project, kind, state,
 assignee, timestamps and revisions cannot be changed through this operation.
