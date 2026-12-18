@@ -346,6 +346,16 @@ function setNotice(status, message, kind = "") {
 }
 async function submitManagementCommand(form, command, successMessage, targetIssue = detailKey, onSuccess) {
   if (!writerAgent || !token || adminSession || form.hasAttribute("data-saving")) return;
+  // Match the server's UTF-8 byte limit on the value actually being sent.
+  const boundedText = command.op === "comment_add" ? ["Comment", command.body] :
+    ["issue_create", "issue_update"].includes(command.op) ? ["Title", command.title] : null;
+  if (typeof boundedText?.[1] === "string" && new TextEncoder().encode(boundedText[1]).length > 100_000) {
+    setManagementStatus(form, `${boundedText[0]} must be at most 100,000 bytes (UTF-8). Shorten the text and try again.`, "error");
+    const status = form.querySelector("[data-form-status], #create-issue-status");
+    if (status) { status.tabIndex = -1; status.focus(); }
+    return;
+  }
+
   const version = authVersion;
   const issueVersion = detailVersion;
   const project = selectedProject;
@@ -1437,7 +1447,7 @@ function commentsContent() {
             },
           },
           h("h4", {}, "Add a comment"),
-          managementField("Comment", h("textarea", { name: "body", required: true, rows: 4, maxlength: 10000, "aria-label": "Comment" })),
+          managementField("Comment", h("textarea", { name: "body", required: true, rows: 4, "aria-label": "Comment" })),
           h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
           h("div", { className: "management-actions" }, h("button", { type: "submit", className: "management-primary" }, "Add comment")),
         )
@@ -1675,7 +1685,7 @@ function issueEditForm(issue) {
           submitManagementCommand(form, { op: "issue_update", key: issue.key, expected_revision: issue.revision, ...changes }, "Issue details saved.");
         },
       },
-      field("title", "Title", issue.title, "text", { required: true, maxlength: 300, "aria-label": "Title" }),
+      field("title", "Title", issue.title, "text", { required: true, "aria-label": "Title" }),
       textarea("description", "Description", issue.description, 4),
       managementField("Priority", h("select", { name: "priority", "aria-label": "Priority" }, ...priorityOptions(issue.priority))),
       acceptanceCriteriaEditor(issue.acceptance_criteria),
