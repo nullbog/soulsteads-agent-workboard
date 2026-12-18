@@ -1,10 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
   <title>Agent Workboard</title>
-  <g fill="none" stroke="#c4b5fd" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M14.50 50.33 L49.50 50.33 C51.34 50.33 52.83 48.84 52.83 47.00 L52.83 17.00 C52.83 15.16 51.34 13.67 49.50 13.67 L14.50 13.67 C12.66 13.67 11.17 15.16 11.17 17.00 L11.17 47.00 C11.17 48.84 12.66 50.33 14.50 50.33 Z" stroke-width="3.10"/>
-    <path d="M24.50 50.33 L24.50 13.67" stroke-width="3.10"/>
-    <path d="M39.50 50.33 L39.50 13.67" stroke-width="3.10"/>
-    <path d="M16.17 25.33 L19.50 25.33" stroke-width="3.10"/>
-    <path d="M29.50 35.33 L34.50 35.33" stroke-width="3.10"/>
+  <rect x=".5" y=".5" width="31" height="31" rx="8" fill="#132131" stroke="#384e62"/>
+  <g transform="translate(4 4)" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M5 3.5H19Q21 3.5 21 5.5V18.5Q21 20.5 19 20.5H5Q3 20.5 3 18.5V5.5Q3 3.5 5 3.5Z" stroke="#c2adff"/>
+    <path d="M7.5 8V14M12 8V16.5M16.5 8V11" stroke="#ffffff"/>
   </g>
 </svg>

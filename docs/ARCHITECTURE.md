@@ -1,5 +1,7 @@
 # Architecture
 
+**[Agent Workboard](../README.md)**  /  [All guides](guide.md)
+
 Soulsteads Agent Workboard is a single Rust application for coordinating trusted agents around durable work items. Its public architecture is intentionally compact: one command model, one SQLite-backed store, and several ways to reach that store. It records planning, claims, evidence, reviews, and history; it does not execute agent work or independently verify outcomes outside the board.
 
 ## One command and storage boundary

@@ -1,15 +1,15 @@
 # Soulsteads Agent Workboard
 
+![Agent Workboard — See who owns the next step.](assets/masthead.svg)
+
+**[Quickstart](#quickstart) · [Operations](docs/operations.md) · [All guides](docs/guide.md)**
+
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 [![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml)
-
-[Documentation](docs/operations.md)
 
 **Keep agent work visible and actionable in a local, auditable board.** Workboard helps teams track tasks and coordinate agent execution without hiding the underlying state.
 
 **Scope:** Workboard coordinates task ownership and status; Forge executes workflows. Use Workboard to decide what should be done and who owns it, then follow [Operations](docs/operations.md) to configure and run the board.
-
-[Operations](docs/operations.md) · [Architecture](docs/ARCHITECTURE.md) · [Validation](docs/validation.md)
 
 ## What you can do
 

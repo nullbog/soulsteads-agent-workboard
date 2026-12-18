@@ -1,5 +1,7 @@
 # Command reference
 
+**[Agent Workboard](../README.md)**  /  [All guides](guide.md)
+
 All commands are JSON objects containing `op`. Send the object to `soulsteads-workboard run`
 or as MCP `workboard_execute` arguments. `soulsteads-workboard schema` provides the complete
 machine-readable union, defaults and enum values. Unknown fields are rejected.

@@ -336,6 +336,7 @@ def validate_max_length_labels(browser, origin, agent_key, cli):
             page.get_by_role("button", name="New issue").click()
             create = page.get_by_role("dialog", name="Create issue")
             create.get_by_label("Title", exact=True).fill(title)
+            create.get_by_text("More details", exact=True).click()
             create.get_by_label("New label", exact=True).fill(long_label)
             create.get_by_role("button", name="Add label", exact=True).click()
 
@@ -951,16 +952,16 @@ def validate(binary, screenshots, chromium):
                 expect(page.locator("#auth-dialog")).not_to_be_visible()
                 expect(page.locator(".issue-card")).to_have_count(8)
                 expect(page.locator("#connection")).to_have_text("Live")
-                # Keep the sidebar and header on the same teal palette, with a light workspace.
+                # Keep the sidebar and header on the same navy palette, with a light workspace.
                 # The board canvas uses the Gateway palette; keep checking the rendered color.
                 expect(page.locator("body")).to_have_css("background-color", "rgb(243, 245, 247)")
-                chrome_background = "rgb(25, 43, 48)"
+                chrome_background = "rgb(19, 33, 49)"
                 sidebar = page.locator(".sidebar")
                 expect(sidebar).to_have_css("background-color", chrome_background)
                 topbar = page.locator(".topbar")
                 expect(topbar).to_have_css("background-color", chrome_background)
                 expect(page.locator("#page-title")).to_have_css("color", chrome_background)
-                expect(page.locator(".nav-item.selected")).to_have_css("background-color", "rgb(53, 69, 72)")
+                expect(page.locator(".nav-item.selected")).to_have_css("background-color", "rgb(36, 71, 64)")
                 assert page.locator(".sidebar").bounding_box()["width"] >= 220
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "desktop page overflows"
                 colors = page.evaluate("""() => {

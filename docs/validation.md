@@ -1,5 +1,7 @@
 # Validation and requirement coverage
 
+**[Agent Workboard](../README.md)**  /  [All guides](guide.md)
+
 The implementation exposes one Rust command engine through the compiled JSON CLI
 and MCP stdio server. The following checks are reproducible from the repository:
 
