@@ -100,12 +100,27 @@ All screenshots use a disposable demo workspace. To regenerate them, see
 
 ## Quickstart
 
-Prefer Docker or Podman? See the [container deployment guide](docs/containers.md).
+Run this on Linux:
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+```
+
+The installer starts your local Workboard and shows you a link and a sign-in
+key. Open the link, sign in, and choose **Create issue**. No model or
+database server needed.
+
+[Other ways to install](docs/operations.md#quickstart-options) ·
+[Docker or Podman](docs/containers.md)
+
+### Seed an example board from the CLI
+
+Use a separate disposable database for this multi-agent example.
 
 You need Rust's stable toolchain and a C compiler. SQLite is bundled; Node.js and
 Python are not runtime dependencies.
 
-### 1. Install
+#### 1. Prepare a disposable example
 
 From this repository:
 
@@ -118,7 +133,7 @@ export WORKBOARD_ACTOR="coordinator"
 Use an absolute database path so every local process opens the same board. Its
 parent directory must already exist.
 
-### 2. Create a workspace
+#### 2. Create a workspace
 
 Run these commands in a fresh database, with `WORKBOARD_API_KEY` unset:
 
@@ -135,7 +150,7 @@ Identities and project keys are stable: duplicate registrations and creations
 return a conflict. For an existing board, start with `agent_list`, `project_list`,
 and `board` instead.
 
-### 3. Issue a key and open the dashboard
+#### 3. Issue a key and open the dashboard
 
 ```bash
 soulsteads-workboard run '{"op":"api_key_create","agent":"forge","label":"Forge workstation"}'

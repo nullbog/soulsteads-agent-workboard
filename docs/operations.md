@@ -226,6 +226,40 @@ text, never HTML, including metadata and event snapshots. API keys live in the
 browser tab's session storage, never URLs. They are removed on sign-out or 401.
 Use HTTPS when making the service accessible beyond localhost.
 
+## Quickstart options
+
+The [README quickstart](../README.md#quickstart) uses a regular Linux user
+session with systemd. Run it without sudo. The installer verifies that the
+Workboard process owns its localhost listener before enabling it at sign-in.
+If a new service cannot start, the installer stops it without removing the
+database or replacing an existing service. Free port 7878, then rerun setup
+to use the same board and key.
+
+The downloaded release requires
+Linux x86-64 with glibc 2.34 or newer. If a compatible Workboard executable
+is already installed, the script can use it instead.
+
+Without a systemd user session, run the same command with `--start` instead
+of `--install-service` to run Workboard in the foreground. Press Ctrl-C to
+stop it. From a checkout, run `bash install.sh` with either option,
+or without an option to see the plan without changing anything. To review
+before running, download `install.sh` from a specific commit you trust, read
+it locally, then run it with your chosen option.
+
+The default database is under
+`${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/`. Use `--db` with
+an absolute path in a private directory to choose a different database, or
+set `WORKBOARD_BIN` to the absolute path of a compatible local executable.
+New workspace keys are shown once in your terminal, not in redirected
+output. Rerunning setup keeps your board and key and does not overwrite a
+different service configuration. If you lost a key, see
+[agent API key administration](../README.md#web-dashboard-and-agent-api-keys).
+
+For a manual install, use the [Workboard releases](https://github.com/soulsteads/soulsteads-agent-workboard/releases)
+and the setup instructions for your version. If there is no prebuilt package
+for your platform, install stable Rust and a C compiler and run
+`cargo install --locked --path .` from the repository.
+
 ## systemd service installation
 
 `service install` writes one new unit for the real foreground `web` server. It

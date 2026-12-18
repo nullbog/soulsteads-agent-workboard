@@ -34,6 +34,8 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Mode {
+    /// Prepare a fresh local board without starting a service.
+    Setup,
     /// Execute one command JSON; omit JSON or pass '-' to read stdin.
     Run {
         json: Option<String>,
@@ -266,6 +268,87 @@ fn install_service(
     println!("installed {}", target.display());
     Ok(())
 }
+fn setup(database: &Path, api_key: Option<&str>) -> Result<(), serde_json::Value> {
+    if api_key.is_some() {
+        return Err(invalid(
+            "Setup is a local operator command; unset WORKBOARD_API_KEY and omit --api-key",
+        ));
+    }
+    // Stage in the same directory, then install without replacing anything.
+    // A failing or concurrent setup must never leave a partial board at the target.
+    let parent = database
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let existing = || {
+        println!(
+            "{}",
+            json!({"ok":true,"created":false,"database":database,
+        "message":"Path already exists; setup made no changes and did not issue a key."})
+        )
+    };
+    match fs::symlink_metadata(database) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            existing();
+            return Ok(());
+        }
+        Ok(_) => {
+            return Err(invalid(
+                "Setup requires a regular database path, not a directory or symlink",
+            ));
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io_error(e)),
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".workboard-setup-")
+        .tempdir_in(parent)
+        .map_err(io_error)?;
+    let staged = tempfile::NamedTempFile::new_in(staging.path()).map_err(io_error)?;
+    let mut store = Store::open(staged.path()).map_err(|e| e.json())?;
+    let mut apply = |value| {
+        let command: Command = serde_json::from_value(value).map_err(io_error)?;
+        store.execute("local-owner", command).map_err(|e| e.json())
+    };
+    apply(json!({"op":"agent_register","id":"local-owner","name":"Local owner"}))?;
+    apply(json!({"op":"project_create","key":"LOCAL","name":"Local workboard"}))?;
+    let key =
+        apply(json!({"op":"api_key_create","agent":"local-owner","label":"Local browser setup"}))?;
+    drop(store);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = staged.path().as_os_str().to_os_string();
+        sidecar.push(suffix);
+        match fs::symlink_metadata(sidecar) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(e)),
+            Ok(_) => {
+                return Err(io_error(
+                    "SQLite setup did not close cleanly; database not installed",
+                ));
+            }
+        }
+    }
+    match staged.persist_noclobber(database) {
+        Ok(_) => {}
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(database).is_ok_and(|m| m.file_type().is_file()) {
+                existing();
+                return Ok(());
+            }
+            return Err(invalid(
+                "Setup refused to replace an existing non-regular path",
+            ));
+        }
+        Err(e) => return Err(io_error(e.error)),
+    }
+    println!(
+        "{}",
+        json!({"ok":true,"created":true,"database":database,"project":"LOCAL",
+        "api_key":key["api_key"],"message":"Save the browser key privately; it is shown only once. Start the web command separately."})
+    );
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args = Args::parse();
     match run(args) {
@@ -299,6 +382,9 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
             run_as.as_deref(),
             dry_run,
         );
+    }
+    if matches!(args.mode, Mode::Setup) {
+        return setup(&args.db, args.api_key.as_deref());
     }
     let mut store = match Store::open(&args.db) {
         Ok(store) => store,
@@ -379,7 +465,7 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
                 .block_on(web::serve(store, listen))
                 .map_err(|e| json!({"code":"io","message":e.to_string()}))?;
         }
-        Mode::Schema | Mode::Service { .. } => unreachable!(),
+        Mode::Schema | Mode::Setup | Mode::Service { .. } => unreachable!(),
     }
     Ok(())
 }
