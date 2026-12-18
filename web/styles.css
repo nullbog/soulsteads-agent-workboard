@@ -412,6 +412,12 @@ p {
   max-width: 190px;
   font-size: 11px;
 }
+.open-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
 .text-button {
   background: none;
   border: 0;

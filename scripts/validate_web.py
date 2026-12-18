@@ -921,6 +921,62 @@ def validate_live_create_sprint_choices(browser, origin, agent_key, cli):
             assert len(writes) == 1
 
 
+def validate_agent_open_workload(browser, origin, agent_key, cli):
+    project = "OPEN"
+    cli({"op": "project_create", "key": project, "name": "Agent workload fixture"})
+    sprint = cli({"op": "sprint_create", "project": project, "name": "One open issue"})["id"]
+    keys = []
+    for index in range(7):
+        command = {"op": "issue_create", "project": project, "kind": "task",
+                   "title": f"Assigned work {index}", "assignee": "atlas"}
+        if index == 0:
+            command["sprint"] = sprint
+        keys.append(cli(command)["key"])
+    canceled = cli({"op": "issue_create", "project": project, "kind": "task",
+                    "title": "Canceled control", "assignee": "atlas"})
+    cli({"op": "issue_transition", "key": canceled["key"],
+         "expected_revision": canceled["revision"], "state": "canceled"})
+    other = cli({"op": "issue_create", "project": project, "kind": "bug",
+                 "title": "Unassigned control"})
+    tracked = keys + [canceled["key"], other["key"]]
+    before = [cli({"op": "issue_get", "key": key})["issue"] for key in tracked]
+    for width in (390, 1280):
+        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+            page = context.new_page()
+            writes = []
+            page.on("request", lambda request: writes.append(request.url)
+                    if request.method == "POST" and request.url.endswith("/api/commands") else None)
+            page.goto(origin + "/?project=" + project)
+            page.get_by_label("Workboard key", exact=True).fill(agent_key)
+            page.get_by_role("button", name="Connect to workboard").click()
+            expect(page.locator(".issue-card")).to_have_count(9)
+            page.get_by_label("Search issues").fill("No matching text")
+            page.get_by_label("Filter by issue type").select_option("bug")
+            page.get_by_label("Filter by sprint").select_option(sprint)
+            page.locator("[data-view=agents]").click()
+            shortcut = page.get_by_role("button", name="View all 7 open issues")
+            if width == 390:
+                shortcut.press("Enter")
+            else:
+                shortcut.click()
+            expect(page.get_by_label("Open issues only")).to_be_checked()
+            expect(page.get_by_label("Search issues")).to_have_value("")
+            expect(page.get_by_label("Filter by issue type")).to_have_value("")
+            expect(page.get_by_label("Filter by sprint")).to_have_value("")
+            expect(page.get_by_label("Filter by agent")).to_have_value("atlas")
+            expect(page.locator(".issue-card")).to_have_count(7)
+            for index, key in enumerate(keys):
+                expect(page.get_by_role("button", name=f"{key}: Assigned work {index}", exact=True)).to_have_count(1)
+            expect(page.get_by_text("Canceled control", exact=True)).to_have_count(0)
+            page.get_by_label("Open issues only").uncheck()
+            expect(page.locator(".issue-card")).to_have_count(8)
+            expect(page.get_by_text("Canceled control", exact=True)).to_have_count(1)
+            page.get_by_role("button", name="Clear filters", exact=True).click()
+            expect(page.locator(".issue-card")).to_have_count(9)
+            assert not writes, writes
+    assert [cli({"op": "issue_get", "key": key})["issue"] for key in tracked] == before
+
+
 def validate_project_planning(browser, origin, agent_key, cli):
     context = browser.new_context(viewport={"width": 390, "height": 844})
     try:
@@ -1452,6 +1508,7 @@ def validate(binary, screenshots, chromium):
                 validate_live_sprint_rejection(browser, origin, management_key["api_key"], cli)
                 validate_project_activity_page_overlap(browser, origin, management_key["api_key"], cli)
                 validate_live_create_sprint_choices(browser, origin, management_key["api_key"], cli)
+                validate_agent_open_workload(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
                 validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
                 validate_review_card_outcomes(browser, origin, management_key["api_key"], cli)

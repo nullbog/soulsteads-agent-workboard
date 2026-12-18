@@ -761,11 +761,15 @@ function setSprintFilter(id, { writeUrl = true } = {}) {
   filter.value = id;
   if (writeUrl) updateUrl();
 }
+function isOpenIssue(issue) {
+  return !["done", "canceled"].includes(issue.state);
+}
 function filteredIssues() {
   const search = $("#search").value.trim().toLowerCase();
   const assignee = $("#assignee").value;
   return snapshot.issues.filter(
     (i) =>
+      (!$("#open-only").checked || isOpenIssue(i)) &&
       (!search ||
         `${i.key} ${i.title} ${i.description} ${i.labels.join(" ")} ${i.acceptance_criteria.join(" ")}`
           .toLowerCase()
@@ -1012,7 +1016,8 @@ function renderBoard() {
     $("#search").value ||
     $("#assignee").value ||
     $("#kind").value ||
-    selectedSprint
+    selectedSprint ||
+    $("#open-only").checked
   );
 }
 function updateAgentWorkload(workload, now) {
@@ -1053,9 +1058,7 @@ function renderAgents() {
       snapshot.agents.map((agent) => {
         const assigned = snapshot.issues.filter((i) => i.assignee === agent.id);
         const working = assigned.filter(isWorkingIssue);
-        const open = assigned.filter(
-          (i) => !["done", "canceled"].includes(i.state),
-        );
+        const open = assigned.filter(isOpenIssue);
         const status = h("span", { className: `agent-status${agent.active ? "" : " inactive"}` });
         const flightCount = h("strong");
         const recovery = h("div", { className: "lease-note expired", hidden: true });
@@ -1105,8 +1108,11 @@ function renderAgents() {
                   {
                     className: "text-button",
                     onClick: () => {
+                      clearFilters();
                       $("#assignee").value = agent.id;
+                      $("#open-only").checked = true;
                       setView("board");
+                      $("#main").focus();
                     },
                   },
                   `View all ${open.length} open issues`,
@@ -2271,6 +2277,7 @@ function clearFilters({ writeUrl = true } = {}) {
     $(`#${id}`).value = "";
   });
   setSprintFilter("", { writeUrl });
+  $("#open-only").checked = false;
 }
 $("#auth-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2427,6 +2434,7 @@ $("#sprint").addEventListener("change", (event) => {
   setSprintFilter(event.target.value);
   render();
 });
+$("#open-only").addEventListener("change", render);
 $("#clear-filters").addEventListener("click", () => {
   clearFilters();
   render();
