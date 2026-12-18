@@ -2387,6 +2387,7 @@ $("#sprint").addEventListener("change", (event) => {
 $("#clear-filters").addEventListener("click", () => {
   clearFilters();
   render();
+  $("#search").focus();
 });
 document
   .querySelectorAll("[data-view]")
