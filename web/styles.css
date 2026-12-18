@@ -1058,6 +1058,11 @@ dialog::backdrop {
     width: 100%;
   }
 }
+#board-summary-toggle,
+#board-status-jump {
+  display: none;
+}
+
 @media (max-width: 700px) {
   .sidebar {
     position: static;
@@ -1122,6 +1127,35 @@ dialog::backdrop {
   .metric-value {
     font-size: 26px;
   }
+  #board-summary-toggle {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    margin-bottom: 8px;
+  }
+  #board-summary-toggle:not([hidden])[aria-expanded="false"] + .metrics {
+    display: none;
+  }
+  #board-status-jump {
+    display: block;
+    min-height: 36px;
+    max-width: 65%;
+    padding: 4px 9px;
+    border: 1px solid var(--ss-form-border);
+    border-radius: 8px;
+    background: var(--ss-paper);
+    color: var(--ink);
+    font-size: 11px;
+  }
+  #board-status-jump:not([hidden]) + #section-note {
+    display: none;
+  }
+  main:has(#board-summary-toggle:not([hidden])) .toolbar {
+    margin-bottom: 16px;
+  }
+  .section-heading:has(#board-status-jump:not([hidden])) {
+    margin-bottom: 10px;
+  }
   .toolbar {
     gap: 10px;
   }
@@ -1144,8 +1178,8 @@ dialog::backdrop {
     font-size: 9px;
   }
   .column {
-    width: 257px;
-    min-width: 257px;
+    width: 100%;
+    min-width: 100%;
   }
   .footer {
     font-size: 8px;

@@ -3,6 +3,7 @@
 const $ = (selector) => document.querySelector(selector);
 // Local-only select value. Agent IDs cannot contain a colon.
 const unassignedFilterValue = ":unassigned";
+const mobileBoard = matchMedia("(max-width: 700px)");
 const states = [
   "backlog",
   "ready",
@@ -486,6 +487,9 @@ function authPrompt(message = "") {
   $("#detail-content").replaceChildren();
   $("#detail-key").textContent = "";
   $("#metrics").replaceChildren();
+  $("#board-summary-toggle").hidden = true;
+  $("#board-summary-toggle").setAttribute("aria-expanded", "false");
+  $("#board-status-jump").hidden = true;
   $("#content").hidden = false;
   $("#content").replaceChildren(
     empty(
@@ -928,9 +932,25 @@ function issueCard(issue) {
     issue.lease ? leaseNode(issue.lease) : null,
   );
 }
+function jumpBoardToStatus(board, status) {
+  const column = Array.from(board.children).find((item) => item.dataset.boardStatus === status);
+  if (!column) return;
+  board.scrollLeft += column.getBoundingClientRect().left - board.getBoundingClientRect().left;
+}
 function renderBoard() {
   const items = filteredIssues();
   const firstIssueActionFocused = document.activeElement?.id === "create-first-issue";
+  const firstBoardRender = !$(".board");
+  const nav = $("#board-status-jump");
+  nav.hidden = !items.length;
+  if (nav.options.length === 1) {
+    nav.append(...states.map((state) => h("option", { value: state }, stateNames[state])));
+  }
+  for (const option of Array.from(nav.options).slice(1)) {
+    const count = items.filter((item) => item.state === option.value).length;
+    const label = `${stateNames[option.value]} (${count})`;
+    if (option.textContent !== label) option.textContent = label;
+  }
   $("#issue-count").textContent =
     `${items.length}${items.length !== snapshot.issues.length ? ` / ${snapshot.issues.length}` : ""}`;
   if (selectedSprint && !hasSelectedSprint()) {
@@ -981,6 +1001,7 @@ function renderBoard() {
           "section",
           {
             className: "column",
+            "data-board-status": state,
             "aria-label": `${stateNames[state]}, ${group.length} issues`,
           },
           h(
@@ -1011,6 +1032,11 @@ function renderBoard() {
   }
   if (firstIssueActionFocused) {
     ($("#create-first-issue") || $(".issue-card") || $("#project"))?.focus({ preventScroll: true });
+  }
+  if (firstBoardRender && mobileBoard.matches) {
+    const board = $(".board");
+    const firstStatus = states.find((state) => items.some((item) => item.state === state));
+    if (board && firstStatus && firstStatus !== states[0]) jumpBoardToStatus(board, firstStatus);
   }
   $("#clear-filters").hidden = !(
     $("#search").value ||
@@ -1312,6 +1338,8 @@ function render() {
   $("#planning-tools").hidden = view !== "planning";
   $("#metrics").hidden = $("#section-heading").hidden = $("#content").hidden = globalActivity;
   $(".heading-note").hidden = globalActivity;
+  $("#board-summary-toggle").hidden = view !== "board" || !snapshot.issues.length;
+  if (view !== "board") $("#board-status-jump").hidden = true;
   $("#admin-activity").hidden = !globalActivity;
   $("#content").setAttribute("aria-busy", "false");
   if (globalActivity) {
@@ -2504,6 +2532,16 @@ issueDialog.addEventListener("close", () => {
   const card = [...(board?.querySelectorAll(".issue-card") ?? [])]
     .find((candidate) => candidate.dataset.focus === opener.key && candidate.getClientRects().length);
   (card || board || $("#search"))?.focus();
+});
+$("#board-summary-toggle").addEventListener("click", (event) => {
+  const button = event.currentTarget;
+  button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+});
+$("#board-status-jump").addEventListener("change", (event) => {
+  const selector = event.currentTarget;
+  const board = $(".board");
+  if (board && selector.value) jumpBoardToStatus(board, selector.value);
+  selector.value = "";
 });
 setInterval(() => {
   const every = streamLive ? 15000 : 3000;

@@ -1469,6 +1469,25 @@ def validate(binary, screenshots, chromium):
                 if screenshots:
                     page.screenshot(path=str(Path(screenshots) / "board-mobile.png"), full_page=True)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "390px page overflows"
+                page.evaluate("window.scrollTo(0, 0)")
+                first_card = page.locator(".board .issue-card").first
+                bounds = first_card.bounding_box()
+                assert bounds and bounds["y"] + 40 < 844, "The first issue is not readable on the initial mobile screen"
+                summary = page.get_by_role("button", name="Project summary", exact=True)
+                expect(summary).to_have_attribute("aria-expanded", "false")
+                expect(page.locator("#metrics")).to_be_hidden()
+                summary.click()
+                expect(page.locator("#metrics")).to_be_visible()
+                summary.click()
+                expect(page.locator("#metrics")).to_be_hidden()
+                jump = page.get_by_role("combobox", name="Jump to issue status")
+                jump.select_option("ready")
+                ready_card = page.locator('[data-board-status="ready"] .issue-card').first
+                assert ready_card.evaluate("""issue => {
+                    const card = issue.getBoundingClientRect();
+                    const board = issue.closest(".board").getBoundingClientRect();
+                    return card.left >= board.left - 1 && card.right <= board.right + 1;
+                }"""), "The selected status should show the whole card width"
                 page.get_by_role("searchbox", name="Search issues").fill("atomic")
                 page.locator(".issue-card").click()
                 expect(page.locator("#detail-title")).to_have_text(story["title"])

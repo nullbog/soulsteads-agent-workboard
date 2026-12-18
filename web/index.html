@@ -81,6 +81,8 @@
           </div>
         </div>
         <div id="error" class="error-banner" role="alert" hidden></div>
+        <button id="board-summary-toggle" class="text-button" type="button"
+          aria-controls="metrics" aria-expanded="false" hidden>Project summary</button>
         <section
           id="metrics"
           class="metrics"
@@ -152,6 +154,9 @@
           <h2 id="section-title">
             All issues <span id="issue-count" class="count">0</span>
           </h2>
+          <select id="board-status-jump" aria-label="Jump to issue status" aria-controls="content" hidden>
+            <option value="">Jump to status</option>
+          </select>
           <span id="section-note">Grouped by status</span>
         </div>
         <section id="content" aria-label="Workspace content" aria-busy="true">
