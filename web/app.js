@@ -81,6 +81,7 @@ let activityExtra = [];
 let activityCursor = null;
 let activityLoaded = false;
 let activityPageRequest = null;
+const sprintDrafts = new Map();
 let serverOffset = 0;
 let metricsExpired = -1;
 const agentWorkloads = new WeakMap();
@@ -382,6 +383,9 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
     if (command.op === "sprint_transition") operation.accepted = true;
     else operations.delete(identity);
     if (version === authVersion && (command.op === "comment_add" || command.op === "issue_create")) form.reset();
+    // A successful sprint write may finish after the user switches projects.
+    // Clear only the saved project's draft, never the form now on screen.
+    if (version === authVersion && command.op === "sprint_create") sprintDrafts.delete(command.project);
     if (!current()) return;
     delete form.dataset.dirty;
     form.dataset.saving = "readback";
@@ -426,6 +430,7 @@ function authPrompt(message = "") {
   writerAgent = null;
   writerAuthVersion = -1;
   operations.clear();
+  sprintDrafts.clear();
   issueActionNotice = "";
   if ($("#create-issue-dialog")?.open) $("#create-issue-dialog").close();
   $("#planning-tools").hidden = true;
@@ -634,6 +639,21 @@ async function followEvents() {
     }
   }
 }
+// Keep planning drafts local to the current signed-in tab and project.
+function selectProjectWithSprintDraft(next) {
+  if (next === selectedProject) return;
+  const form = $("#create-sprint-form");
+  const name = form.elements.namedItem("name");
+  const goal = form.elements.namedItem("goal");
+  if (selectedProject) {
+    if (name.value || goal.value) sprintDrafts.set(selectedProject, [name.value, goal.value]);
+    else sprintDrafts.delete(selectedProject);
+  }
+  selectedProject = next;
+  [name.value, goal.value] = sprintDrafts.get(next) || ["", ""];
+  setManagementStatus(form, "");
+}
+
 function overviewPath() {
   return `/api/overview${selectedProject ? `?project=${encodeURIComponent(selectedProject)}` : ""}`;
 }
@@ -649,7 +669,7 @@ async function refresh(initial = null) {
     const data = initial ?? await api(overviewPath());
     if (authVersion !== requestedAuth || selectedProject !== requestedProject)
       return;
-    selectedProject = data.project || "";
+    selectProjectWithSprintDraft(data.project || "");
     serverOffset = data.server_time * 1000 - Date.now();
     const { server_time, ...content } = data;
     const nextSignature = JSON.stringify(content);
@@ -2280,7 +2300,7 @@ $("#create-project-form").addEventListener("submit", (event) => {
     { op: "project_create", key, name: formValue(form, "name"), description: formValue(form, "description") },
     `Project ${key} created.`, null, () => {
       form.reset();
-      selectedProject = key;
+      selectProjectWithSprintDraft(key);
       signature = "";
       clearFilters();
       activityExtra = [];
@@ -2337,11 +2357,9 @@ $("#refresh").addEventListener("click", () => {
   else refresh();
 });
 $("#project").addEventListener("change", () => {
-  selectedProject = $("#project").value;
+  selectProjectWithSprintDraft($("#project").value);
   signature = "";
   syncManagementAccess();
-  $("#create-sprint-form").reset();
-  setManagementStatus($("#create-sprint-form"), "");
   setNotice($("#planning-status"), "");
   clearIssueCreateNotice();
   clearFilters();
