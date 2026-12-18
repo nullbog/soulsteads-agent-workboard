@@ -28,6 +28,7 @@ from validate_review_history import validate_review_history
 from validate_relationship_labels import validate_relationship_labels
 from validate_pasted_text import validate_pasted_text
 from validate_evidence_pending import validate_evidence_pending
+from validate_issue_catchup import validate_issue_catchup
 from validate_live_issue_paging import validate_live_issue_paging
 from validate_issue_return_focus import validate_issue_return_focus, validate_live_control_focus
 
@@ -1728,3 +1729,4 @@ if __name__ == "__main__":
     validate_pasted_text(Path(args.binary).resolve(strict=True), args.chromium)
     validate_evidence_pending(Path(args.binary).resolve(strict=True), args.chromium)
     validate_live_issue_paging(Path(args.binary).resolve(strict=True), args.chromium)
+    validate_issue_catchup(Path(args.binary).resolve(strict=True), args.chromium)

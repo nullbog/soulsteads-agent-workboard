@@ -1518,9 +1518,7 @@ function commentHistory() {
           ),
         )
       : h("p", { className: "muted prose" }, "No comments yet."),
-    detail.comments.next_before
-      ? detailMore("comments", "Load earlier comments")
-      : null,
+    detailPaging("comments", detail.comments),
   );
 }
 function commentsContent() {
@@ -1573,9 +1571,21 @@ function issueHistoryEvent(event) {
 
 function issueHistory() {
   return h("div", { id: "issue-events" }, detail.activity.items.map(issueHistoryEvent),
-    detail.activity.next_before ? detailMore("events", "Load earlier history") : null);
+    detailPaging("events", detail.activity));
 }
-function detailMore(type, label) {
+function detailPaging(type, page) {
+  const gap = page.gaps?.[0];
+  if (gap) {
+    return [
+      h("p", { role: "status", className: "muted prose" },
+        "Live updates may have skipped entries. Check for earlier updates to fill in this list."),
+      detailMore(type, "Check for earlier updates", gap),
+    ];
+  }
+  if (!page.next_before) return null;
+  return detailMore(type, type === "events" ? "Load earlier history" : "Load earlier comments");
+}
+function detailMore(type, label, gap) {
   const field = type === "events" ? "activity" : "comments";
   const container = type === "events" ? "#issue-events" : "#issue-comments";
   return h(
@@ -1586,7 +1596,10 @@ function detailMore(type, label) {
       onClick: async (event) => {
         const button = event.currentTarget;
         if (detailPageRequests.get(field)?.version === detailVersion) return;
-        const request = { key: detailKey, version: detailVersion, cursor: detail[field].next_before };
+        const request = {
+          key: detailKey, version: detailVersion,
+          cursor: gap?.before ?? detail[field].next_before, through: gap?.through,
+        };
         const ownsFocus = document.activeElement === button;
         const current = () => detailVersion === request.version && detailKey === request.key && detail;
         detailPageRequests.set(field, request);
@@ -1599,7 +1612,9 @@ function detailMore(type, label) {
           if (!current()) return;
           const page = detail[field];
           const currentList = $(container);
-          if (page.next_before !== request.cursor) {
+          const matchingGap = gap && page.gaps?.find((candidate) =>
+            candidate.before === request.cursor && candidate.through === request.through);
+          if (gap ? !matchingGap : page.next_before !== request.cursor) {
             currentList?.append(h("p", { role: "status", "data-pagination-status": "" },
               page.next_before ? "The list changed while loading. Use the earlier-page control to continue." :
                 "The list changed while loading. There is no earlier page for this list."));
@@ -1607,7 +1622,14 @@ function detailMore(type, label) {
           }
           page.items = [...new Map([...page.items, ...data.items].map((item) => [item.id, item])).values()]
             .sort((a, b) => b.id - a.id);
-          page.next_before = data.next_before;
+          if (matchingGap) {
+            const replacement = data.next_before && data.next_before > matchingGap.through
+              ? { before: data.next_before, through: matchingGap.through } : null;
+            page.gaps = page.gaps.flatMap((candidate) =>
+              candidate !== matchingGap ? [candidate] : replacement ? [replacement] : []);
+          } else {
+            page.next_before = data.next_before;
+          }
           const focused = document.activeElement === currentList?.querySelector(".load-more") ||
             (ownsFocus && document.activeElement === document.body);
           detailPageRequests.delete(field);
@@ -2283,8 +2305,18 @@ function renderDetail() {
   nodes.push(detailSection("Management", issueManagementContent(i)));
   nodes.push(detailSection("Issue history", issueHistory()));
   const scroll = $("#issue-dialog").scrollTop;
+  const paging = document.activeElement?.matches(".load-more")
+    ? document.activeElement.closest("#issue-events, #issue-comments")?.id : null;
   $("#detail-content").replaceChildren(...nodes);
   $("#issue-dialog").scrollTop = scroll;
+  if (paging) {
+    const list = document.getElementById(paging);
+    if (list) {
+      const focusTarget = list.querySelector(".load-more:not(:disabled)") || list;
+      if (focusTarget === list) list.tabIndex = -1;
+      focusTarget.focus({ preventScroll: true });
+    }
+  }
   updateLeases();
 }
 function focusedDetailEditor() {
@@ -2315,9 +2347,20 @@ async function refreshDetail({ discardEdits = false } = {}) {
     detailSignature = next;
     if (detail) {
       for (const key of ["activity", "comments"]) {
+        const previous = detail[key];
+        const incoming = data[key];
+        incoming.gaps = [...(previous.gaps ?? [])];
+        const newestSeen = previous.items[0]?.id;
+        const oldestIncoming = incoming.items.at(-1)?.id;
+        // IDs are global, not consecutive for one issue. A disjoint window
+        // can contain missing rows even when the nearest IDs appear close.
+        if (incoming.next_before && newestSeen != null && oldestIncoming > newestSeen) {
+          incoming.gaps.unshift({ before: incoming.next_before, through: newestSeen });
+        }
         if (
-          detail[key].items.length > 100 ||
-          detail[key].next_before !== data[key].next_before
+          previous.items.length > 100 ||
+          previous.next_before !== incoming.next_before ||
+          incoming.gaps.length
         ) {
           const merged = new Map(
             [...detail[key].items, ...data[key].items].map((item) => [
