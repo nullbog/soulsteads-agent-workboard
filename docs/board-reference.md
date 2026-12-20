@@ -1,118 +1,8 @@
-# Workboard setup and technical reference
+# Connect agents and operate Workboard
 
-[Back to the project overview](../README.md)
+[Workboard](../README.md) · [All guides](guide.md) · [Demo walkthrough](demo.md)
 
-## Built for independent agents
-
-| What you need | How Workboard handles it |
-| --- | --- |
-| A shared plan | Projects, epics, stories, tasks, bugs, subtasks, and spikes, with priorities, estimates, labels, acceptance criteria, and sprints. |
-| Clear dependencies | Parent hierarchies and blocking links with cycle checks, plus related-issue and duplicate links. |
-| One owner per claim | Atomic selection, expiring leases, heartbeats, and tokens that reject stale workers. |
-| Safe concurrent edits | Required issue revisions prevent agents from silently overwriting one another. |
-| Find anything | Full-text search over titles, descriptions, labels, criteria and comments, ranked by relevance, with filters and saved searches. |
-| Safe retries | An optional idempotency key makes a retried mutation return its original result instead of applying twice. |
-| Push, don't poll | A server-sent event stream and signed webhooks deliver every change as it happens, with lease tokens always removed. |
-| A useful handoff | Comments, artifact references in metadata, and an immutable audit trail attributed to each agent. |
-| Individual access | Assigned API keys with hashed storage, immediate revocation, and agent identity derived from the key. |
-| Visibility as work happens | A live board, agent workloads, issue context, and activity history, embedded in the Rust binary. |
-
-## A closer look
-
-### Plan projects and sprints
-
-Use an active agent key to create projects and plan sprints in the web workspace.
-
-[![Projects and sprints view with project and sprint forms and an active sprint](../docs/screenshots/projects-sprints.png)](../docs/screenshots/projects-sprints.png)
-
-### Know who's working on what
-
-See each agent's capabilities, in-flight work, open assignments, and completed
-issues for the selected project.
-
-[![Agent workload view showing Coordinator, Forge, Atlas, and Sentinel with capabilities and assigned work](../docs/screenshots/agent-workloads.png)](../docs/screenshots/agent-workloads.png)
-
-### Keep the context with the issue
-
-Inspect ownership, leases, acceptance criteria, relationships, comments, and
-history without interrupting the worker.
-
-[![Issue detail panel showing an agent-owned story, lease countdown, description, and acceptance criteria](../docs/screenshots/issue-detail.png)](../docs/screenshots/issue-detail.png)
-
-<details>
-<summary><strong>See the activity feed</strong> — follow updates, evidence, and handoffs</summary>
-
-[![Project activity feed showing agent comments, issue links, and completed work in chronological context](../docs/screenshots/activity-feed.png)](../docs/screenshots/activity-feed.png)
-
-</details>
-
-All screenshots use a disposable demo workspace. To regenerate them, see
-[the screenshot capture guide](../docs/screenshots/README.md).
-
-## Quickstart
-
-Run this on Linux:
-
-```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
-```
-
-The installer starts your local Workboard and shows you a link and a sign-in
-key. Open the link, sign in, and choose **Create issue**. No model or
-database server needed.
-
-[Other ways to install](../docs/operations.md#quickstart-options) ·
-[Docker or Podman](../docs/containers.md)
-
-### Seed an example board from the CLI
-
-Use a separate disposable database for this multi-agent example.
-
-You need Rust's stable toolchain and a C compiler. SQLite is bundled; Node.js and
-Python are not runtime dependencies.
-
-#### 1. Prepare a disposable example
-
-From this repository:
-
-```bash
-cargo install --locked --path .
-export WORKBOARD_DB="$PWD/workboard.sqlite3"
-export WORKBOARD_ACTOR="coordinator"
-```
-
-Use an absolute database path so every local process opens the same board. Its
-parent directory must already exist.
-
-#### 2. Create a workspace
-
-Run these commands in a fresh database, with `WORKBOARD_API_KEY` unset:
-
-```bash
-soulsteads-workboard run '{"op":"agent_register","id":"coordinator","name":"Coordinator"}'
-soulsteads-workboard run '{"op":"agent_register","id":"forge","name":"Forge","capabilities":["rust","tests"]}'
-soulsteads-workboard run '{"op":"project_create","key":"AG","name":"Agent platform"}'
-soulsteads-workboard run '{"op":"issue_create","project":"AG","kind":"epic","title":"Ship agent coordination"}'
-soulsteads-workboard run '{"op":"issue_create","project":"AG","kind":"story","title":"Implement the work loop","parent":"AG-1","acceptance_criteria":["Integration tests pass"]}'
-soulsteads-workboard run '{"op":"issue_transition","key":"AG-2","expected_revision":1,"state":"ready"}'
-```
-
-Identities and project keys are stable: duplicate registrations and creations
-return a conflict. For an existing board, start with `agent_list`, `project_list`,
-and `board` instead.
-
-#### 3. Issue a key and open the dashboard
-
-```bash
-soulsteads-workboard run '{"op":"api_key_create","agent":"forge","label":"Forge workstation"}'
-soulsteads-workboard web
-```
-
-Save the returned `api_key` privately; the secret is shown only once. Open
-**http://127.0.0.1:7878** and enter that key. The ready story will appear on the
-board, waiting for an agent to claim it.
-
-Leave the server running and connect the worker from another terminal or client.
+Use this guide to connect workers, find issues, integrate with other tools, and manage access. For every command and field, see the [command reference](operations.md).
 
 ## Connect your agents
 
@@ -159,7 +49,7 @@ Replace the paths and key in your MCP client configuration:
 ```
 
 Call `workboard_execute` with the command object directly, for example
-`{"op":"board","project":"AG"}`. The tool's schema describes all 36 operations;
+`{"op":"board","project":"AG"}`. The tool's schema describes the available operations;
 key and webhook administration are available only in local operator sessions.
 For Soulsteads Harness v0.1.0, set `mcp_max_schema_bytes = 32768` in `[limits]`
 if the default 16 KiB cap rejects `workboard_execute`. This raises the schema
@@ -169,7 +59,7 @@ approval policy.
 MCP also provides issue and board resources, registry and workflow resources, and
 a `work-issue` prompt. Key validity is checked on every request, so revocation
 also applies to already-running sessions. See [the access
-reference](../docs/operations.md#http-access) for access rules.
+reference](operations.md#http-access) for access rules.
 
 ### HTTP API
 
@@ -207,32 +97,6 @@ cp -R skills/agent-workboard "$HOME/.codex/skills/"
 The skill covers planning, claiming, heartbeats, revision conflicts, evidence,
 and handoffs. Local workers need `workboard` on PATH, `WORKBOARD_DB`, and their
 key. Remote workers use `WORKBOARD_URL` and their key with the HTTP API.
-
-## The agent work loop
-
-1. **Plan:** create issues with acceptance criteria and dependencies; move
-   executable work to `ready`.
-2. **Claim:** call `issue_claim`. Retain the returned revision, lease token, and
-   expiry. `claimed: null` means no eligible work.
-3. **Work:** read the full issue context, implement the change, and heartbeat
-   before the lease expires. The default lease is 15 minutes.
-4. **Submit evidence:** call `issue_submit` with the current revision, lease token,
-   summary, and artifact references. It snapshots the work and releases the lease
-   while entering `in_review`.
-5. **Independent review:** another registered actor inspects the receipt and calls
-   `issue_review` with the submission ID, decision and note. Self-review is refused.
-6. **Close or hand off:** after approval, transition to `done` using the new
-   revision. For corrections, return to `in_progress` and resubmit. Release
-   interrupted claims or record a blocker. Reviews are recorded attestations;
-   Workboard does not certify external outcomes.
-
-Heartbeats increment revisions. Expired or revoked claims cannot submit work;
-the next project claim recovers expired leases. Close descendants before their
-parent, and resolve direct blockers before starting or completing work. Epics
-are coordinated explicitly; workers claim their children.
-
-See the [command and workflow reference](../docs/operations.md) for the full
-transition map, filters, pagination, sprint rules, and error codes.
 
 ## Find work
 
@@ -425,8 +289,7 @@ restores unrevoked keys. Key-authenticated sessions cannot administer keys.
   retained for local operators who already have direct database access.
 - **One host owns the database:** keep SQLite WAL on local storage. Remote
   agents use HTTP; do not share database files over a network filesystem.
-- **Durable history:** schema version 4 is initialized automatically and versions 1
-  to 3 migrate in place, indexing existing issues and comments. A binary that
+- **Durable history:** the current schema is initialized automatically and supported older schemas migrate in place. A binary that
   predates a schema will refuse a database migrated past it. Back up a live board with SQLite's online backup API or
   `.backup`; stop writers before copying database/WAL files directly.
 - **Reconcile uncertain outcomes:** mutations are deduplicated only when you send
@@ -439,54 +302,5 @@ no partial state or audit events. Cancellation and agent deactivation preserve
 history. Lists, boards, claims, search and the dashboard snapshot run on indexes, so their cost
 follows the size of the answer rather than the whole database; the checks that keep
 the dependency graph acyclic likewise visit only the issues connected to a change.
-At 20,000 issues a board loads in about 5 ms and creating an issue takes under 2 ms.
-The design still targets one host.
+Workboard is designed for one database host.
 
-## Development and validation
-
-```bash
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo build --locked --release
-uv run --locked scripts/validate_mcp.py target/release/soulsteads-workboard
-uv run --locked scripts/validate_web.py target/release/soulsteads-workboard --install-browser
-```
-
-The suite covers concurrent claims, stale revisions, lease recovery, rollback,
-hierarchy and dependency guards, key identity and revocation, migration, and
-persistence. Independent checks use the official MCP Python SDK and real Chromium
-at desktop and phone sizes. Python, Chromium, and `uv` are development-only tools.
-See [validation coverage](../docs/validation.md) and the [screenshot capture
-guide](../docs/screenshots/README.md). A GitHub Actions workflow includes the build,
-lint, test, SDK, and browser checks.
-
-## Debian package
-
-Build a native amd64 or arm64 `.deb` from a Git checkout on Debian 13 or Ubuntu
-24.04. Install `build-essential`, `binutils`, `pkg-config`, `cmake`, `libssl-dev`, `dpkg`,
-`python3` (3.11 or newer), and Rust 1.100.0 via `rustup`.
-
-```sh
-scripts/build-deb.sh dist/debian
-```
-
-The package installs `soulsteads-workboard` under `/usr/bin` and preserves the release
-license and dependency notices. Install it with `sudo apt install ./dist/debian/*.deb`
-from the checkout. Installation does not create or start a service. A build reflects the build host’s library ABI; use one of the stated distributions for
-portable artifacts. Published releases include `.deb` packages and Linux archives
-for amd64 (x86-64) and arm64 (64-bit ARM), with one `SHA256SUMS` file. Pull requests
-and manual runs provide both `.deb` files as CI artifacts without publishing a
-release. Choose the package that matches `dpkg --print-architecture`.
-
-## macOS archive qualification
-
-The CI workflow builds a private Apple Silicon (`arm64`) archive candidate on a
-native macOS runner. It verifies the archive checksum, extracts and runs the
-packaged executable, and performs one initial project creation/read-back against
-a disposable SQLite database. CI verifies the archive and its `SHA256SUMS` file on
-the runner; they are not uploaded or retained after the job and are not release
-assets or supported downloads. Archive creation preserves the project and
-third-party dependency notices. It does not install, register, or start a service.
-The builder is `scripts/build-macos-bundle.sh` and requires an existing scratch
-folder on an Apple Silicon Mac.

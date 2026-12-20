@@ -24,3 +24,23 @@ main commit SHA to produce the six payloads and SHA256SUMS. Stage that
 verified artifact set on the intended GitHub draft before publishing. The
 published-event job verifies the tagged commit and asset digests, with read-only
 permissions. Native publication is separate from container qualification.
+
+## Build a Debian package from source
+
+Build on Debian 13 or Ubuntu 24.04. Install `build-essential`, `binutils`,
+`pkg-config`, `cmake`, `libssl-dev`, `dpkg`, Python 3.11 or newer, and Rust
+1.100.0 or newer.
+
+```sh
+scripts/build-deb.sh dist/debian
+```
+
+The package uses the build host’s library ABI. Prefer a native release asset
+when installing rather than building the package yourself.
+
+## Apple Silicon CI smoke test
+
+The regular [CI workflow](../.github/workflows/ci.yml) also checks a native
+archive separately from the release workflow. It verifies the checksum,
+extracts the binary, and creates and reads a demo project in an isolated
+database. This check does not install a service or publish a release.

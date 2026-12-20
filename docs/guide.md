@@ -1,14 +1,16 @@
 # Agent Workboard guides
 
-**[Agent Workboard](../README.md)**  /  [Start here](../README.md#quickstart)
+[Workboard](../README.md) · [Quickstart](../README.md#quickstart)
 
-## Run the board
+## Get started
 
-- [Command reference](operations.md)
-- [Run Agent Workboard in a container](containers.md)
+- [Explore the web workspace or seed a disposable demo board](demo.md)
+- [Connect agents over MCP, CLI, or HTTP](board-reference.md#connect-your-agents)
+- [Install a native release](native-releases.md) or [run in Docker or Podman](containers.md)
 
-## Architecture and verification
+## Operate and extend Workboard
 
-- [Architecture](ARCHITECTURE.md)
-- [README screenshots](screenshots/README.md)
-- [Validation and requirement coverage](validation.md)
+- [Authentication, search, live events, and safe retries](board-reference.md)
+- [Commands, service setup, and operating procedures](operations.md)
+- [Architecture](ARCHITECTURE.md) and [validation](validation.md)
+- [Contribute](../CONTRIBUTING.md) or [recreate the screenshots](screenshots/README.md)
