@@ -38,9 +38,13 @@ database server needed.
 [Other ways to install](docs/operations.md#quickstart-options) ·
 [Docker or Podman](docs/containers.md)
 
+<a name="1-prepare-a-disposable-example"></a><a name="2-create-a-workspace"></a><a name="3-issue-a-key-and-open-the-dashboard"></a>
+
 ### Seed an example board from the CLI
 
 [Follow the disposable multi-agent walkthrough](docs/board-reference.md#seed-an-example-board-from-the-cli).
+
+<a name="json-cli"></a><a name="mcp"></a><a name="http-api"></a><a name="agent-skill"></a><a name="the-agent-work-loop"></a>
 
 ## Connect your agents
 
@@ -48,9 +52,11 @@ database server needed.
 
 ## Guides
 
+<a name="built-for-independent-agents"></a><a name="plan-projects-and-sprints"></a><a name="know-whos-working-on-what"></a><a name="keep-the-context-with-the-issue"></a><a name="find-work"></a><a name="safe-retries"></a><a name="live-events-and-webhooks"></a>
+
 - <a name="a-closer-look"></a>[See the board, agent workloads, and issue history](docs/board-reference.md#a-closer-look)
-- <a name="running-and-operating-the-board"></a>[Operate the board](docs/operations.md) and [set up access](docs/board-reference.md#web-dashboard-and-agent-api-keys)
-- [Setup and technical reference](docs/board-reference.md) · [Architecture](docs/ARCHITECTURE.md) · [All guides](docs/guide.md)
+- <a name="web-dashboard-and-agent-api-keys"></a><a name="read-only-dashboard-access"></a><a name="read-only-activity-administrator"></a><a name="agent-api-keys"></a><a name="running-and-operating-the-board"></a>[Operate the board](docs/operations.md) and [set up access](docs/board-reference.md#web-dashboard-and-agent-api-keys)
+- <a name="development-and-validation"></a><a name="debian-package"></a><a name="macos-archive-qualification"></a>[Setup and technical reference](docs/board-reference.md) · [Architecture](docs/ARCHITECTURE.md) · [All guides](docs/guide.md)
 
 ## License
 
