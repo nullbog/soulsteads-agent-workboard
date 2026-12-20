@@ -271,6 +271,39 @@ async fn keys_are_hashed_individually_revocable_and_not_remotely_administrable()
 }
 
 #[tokio::test]
+async fn overview_projects_unresolved_dependency_targets_without_expanding_scope() {
+    let f = Fixture::new();
+    for command in [
+        json!({"op":"project_create","key":"OTHER","name":"Other"}),
+        json!({"op":"issue_create","project":"OTHER","kind":"task","title":"First blocker"}),
+        json!({"op":"issue_create","project":"OTHER","kind":"task","title":"Second blocker"}),
+        json!({"op":"issue_create","project":"WEB","kind":"task","title":"Dependent issue"}),
+        json!({"op":"link_add","source":"OTHER-1","target":"WEB-1","kind":"blocks"}),
+        json!({"op":"link_add","source":"OTHER-2","target":"WEB-1","kind":"blocks"}),
+    ] {
+        f.command(command).await;
+    }
+    let (_, overview) = f
+        .request("GET", "/api/overview?project=WEB", Some(&f.key), None)
+        .await;
+    assert_eq!(overview["blocked_issues"], json!(["WEB-1"]));
+    let (_, other) = f
+        .request("GET", "/api/overview?project=OTHER", Some(&f.key), None)
+        .await;
+    assert_eq!(other["blocked_issues"], json!([]));
+    for key in ["OTHER-1", "OTHER-2"] {
+        f.command(
+            json!({"op":"issue_transition","key":key,"expected_revision":1,"state":"canceled"}),
+        )
+        .await;
+    }
+    let (_, overview) = f
+        .request("GET", "/api/overview?project=WEB", Some(&f.key), None)
+        .await;
+    assert_eq!(overview["blocked_issues"], json!([]));
+}
+
+#[tokio::test]
 async fn embedded_assets_empty_states_project_isolation_and_cursor_history() {
     let f = Fixture::new();
     for path in ["/", "/app.js", "/styles.css"] {

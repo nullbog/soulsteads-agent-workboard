@@ -2,6 +2,180 @@ use agent_workboard::{Command, Store};
 use serde_json::{Value, json};
 
 #[test]
+fn artifact_is_optional_validated_and_bound_to_the_exact_submission() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("artifact.sqlite");
+    let mut store = Store::open(&db).unwrap();
+    for actor in ["worker", "reviewer"] {
+        execute(
+            &mut store,
+            actor,
+            json!({"op":"agent_register","id":actor,"name":actor}),
+        )
+        .unwrap();
+    }
+    execute(
+        &mut store,
+        "worker",
+        json!({"op":"project_create","key":"RV","name":"Review"}),
+    )
+    .unwrap();
+    let mut issue = execute(&mut store, "worker", json!({"op":"issue_create","project":"RV","kind":"task","title":"Artifact","assignee":"worker"})).unwrap();
+    for state in ["ready", "in_progress"] {
+        issue = execute(&mut store, "worker", json!({"op":"issue_transition","key":"RV-1","expected_revision":issue["revision"],"state":state})).unwrap();
+    }
+    let digest = "a".repeat(64);
+    let file = json!({"path":"reports/output.json","sha256":digest});
+    let manifest = json!({"version":1,"files":[file]});
+    let submit = json!({"op":"issue_submit","key":"RV-1","expected_revision":issue["revision"],"summary":"Artifact attached","evidence":[{"reference":"fixture:output","summary":"Output"}]});
+    let with_artifact = |artifact: Value| {
+        let mut command = submit.clone();
+        command["artifact"] = artifact;
+        command
+    };
+    assert!(serde_json::from_value::<Command>(with_artifact(Value::Null)).is_err());
+    assert!(
+        serde_json::from_value::<Command>(with_artifact(
+            json!({"version":1,"files":[file],"root":"/tmp"})
+        ))
+        .is_err()
+    );
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let version = || {
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = get(&mut store);
+    let before_events = execute(&mut store, "worker", json!({"op":"events","key":"RV-1"})).unwrap();
+    for invalid in [
+        json!({"version":2,"files":[file]}),
+        json!({"version":1,"files":[]}),
+        json!({"version":1,"files":vec![&file; 33]}),
+        json!({"version":1,"files":[file,file]}),
+        json!({"version":1,"files":[{"path":"reports/output.json","sha256":"A".repeat(64)}]}),
+        json!({"version":1,"files":[{"path":"reports/output.json","sha256":"abc"}]}),
+    ]
+    .into_iter()
+    .chain(
+        [
+            "/abs".into(),
+            "../outside".into(),
+            "a/./b".into(),
+            "a/../b".into(),
+            "a//b".into(),
+            "a/".into(),
+            "C:/abs".into(),
+            "a\\b".into(),
+            "a/ b".into(),
+            "a/\n".into(),
+            "a\u{0085}b".into(),
+            "a/".repeat(32) + "b",
+            "é".repeat(121),
+        ]
+        .into_iter()
+        .map(|path| json!({"version":1,"files":[{"path":path,"sha256":digest}]})),
+    ) {
+        assert_eq!(
+            execute(&mut store, "worker", with_artifact(invalid))
+                .unwrap_err()
+                .code(),
+            "invalid"
+        );
+    }
+    assert_eq!(
+        execute(&mut store, "reviewer", with_artifact(manifest.clone()))
+            .unwrap_err()
+            .code(),
+        "conflict"
+    );
+    assert_eq!(get(&mut store), before);
+    assert_eq!(
+        execute(&mut store, "worker", json!({"op":"events","key":"RV-1"})).unwrap(),
+        before_events
+    );
+    assert_eq!(version(), agent_workboard::schema::VERSION);
+
+    let cmd: Command = serde_json::from_value(with_artifact(manifest.clone())).unwrap();
+    let (submitted, replayed) = store
+        .execute_idempotent("worker", Some("artifact"), cmd.clone())
+        .unwrap();
+    assert!(!replayed);
+    assert_eq!(submitted["submission"]["artifact"], manifest);
+    assert_eq!(submitted["submission"]["revision"], submitted["revision"]);
+    assert_eq!(version(), agent_workboard::schema::ARTIFACT_VERSION);
+    assert!(
+        conn.execute(
+            "UPDATE issues SET doc=json_remove(doc,'$.submission.artifact') WHERE id='RV-1'",
+            []
+        )
+        .is_err()
+    );
+    drop(store);
+    let mut store = Store::open(&db).unwrap();
+    assert_eq!(
+        store
+            .execute_idempotent("worker", Some("artifact"), cmd)
+            .unwrap(),
+        (submitted.clone(), true)
+    );
+    let changed_manifest =
+        json!({"version":1,"files":[{"path":"reports/output.json","sha256":"b".repeat(64)}]});
+    let changed_cmd: Command =
+        serde_json::from_value(with_artifact(changed_manifest.clone())).unwrap();
+    assert_eq!(
+        store
+            .execute_idempotent("worker", Some("artifact"), changed_cmd)
+            .unwrap_err()
+            .code(),
+        "conflict"
+    );
+    let review = |revision: &Value, submission_id: &Value, approved| json!({"op":"issue_review","key":"RV-1","expected_revision":revision,"submission_id":submission_id,"approved":approved,"note":"Independent inspection"});
+    let approved = execute(
+        &mut store,
+        "reviewer",
+        review(&submitted["revision"], &submitted["submission"]["id"], true),
+    )
+    .unwrap();
+    assert_eq!(approved["submission"]["artifact"], manifest);
+    let updated = execute(&mut store, "reviewer", json!({"op":"issue_update","key":"RV-1","expected_revision":approved["revision"],"acceptance_criteria":["Inspect corrected file"]})).unwrap();
+    assert!(updated["submission"].is_null());
+    assert!(updated["review"].is_null());
+    let mut next = with_artifact(changed_manifest.clone());
+    next["expected_revision"] = updated["revision"].clone();
+    let corrected = execute(&mut store, "worker", next).unwrap();
+    assert_ne!(corrected["submission"]["id"], submitted["submission"]["id"]);
+    assert_eq!(corrected["submission"]["artifact"], changed_manifest);
+    assert_eq!(
+        execute(
+            &mut store,
+            "reviewer",
+            review(&corrected["revision"], &submitted["submission"]["id"], true)
+        )
+        .unwrap_err()
+        .code(),
+        "conflict"
+    );
+    let approved = execute(
+        &mut store,
+        "reviewer",
+        review(&corrected["revision"], &corrected["submission"]["id"], true),
+    )
+    .unwrap();
+    let done = execute(&mut store, "reviewer", json!({"op":"issue_transition","key":"RV-1","expected_revision":approved["revision"],"state":"done"})).unwrap();
+    assert_eq!(done["submission"]["artifact"], changed_manifest);
+    let history = store.observation_issue("RV-1").unwrap();
+    assert_eq!(history["issue"]["submission"], done["submission"]);
+    assert!(
+        history["activity"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["action"] == "evidence_submitted"
+                && event["data"]["submission"] == submitted["submission"])
+    );
+}
+
+#[test]
 fn submission_nesting_refusal_preserves_issue_events_and_retries_after_restart() {
     for idempotent in [false, true] {
         let tmp = tempfile::tempdir().unwrap();

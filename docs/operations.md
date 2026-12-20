@@ -53,7 +53,7 @@ assignee, timestamps and revisions cannot be changed through this operation.
 | --- | --- | --- |
 | `workflow` | — | States and permitted transitions |
 | `issue_transition` | `key`, `expected_revision`, `state` | `lease_token`; returns issue |
-| `issue_submit` | `key`, `expected_revision`, `summary`, `evidence` | `lease_token`; snapshots work, releases lease, enters review |
+| `issue_submit` | `key`, `expected_revision`, `summary`, `evidence` | `lease_token` and `artifact`; snapshots work, releases lease, enters review |
 | `issue_review` | `key`, `expected_revision`, `submission_id`, `approved`, `note` | Separate registered reviewer; returns issue |
 | `issue_claim` | `project` | `key`, `lease_seconds`; returns `{ "claimed": issue or null }` |
 | `issue_heartbeat` | `key`, `lease_token` | `lease_seconds`; returns issue |
@@ -108,6 +108,31 @@ even to the same worker, invalidates the submission and returns it to ready.
 Retired workers cannot mutate or receive new assignments.
 Their history remains readable/editable by active agents. An unleased issue can
 be managed with revisions alone; use claims for worker execution.
+
+### Submission artifact identity
+
+An optional `artifact` object can accompany the ordinary evidence references.
+It uses `{"version":1,"files":[{"path":"reports/output.json","sha256":"…"}]}`.
+Supply 1–32 files with unique, case-sensitive project-relative paths. A path has
+at most 240 UTF-8 bytes and 32 slash-separated components. Empty components,
+leading or trailing whitespace in a component, `.`, `..`, backslashes, colons,
+and control characters are rejected. Each SHA-256 digest uses exactly 64 lowercase
+hexadecimal characters. Omit the envelope when it is unused.
+
+The assigned worker supplies SHA-256 digests of regular files. Workboard stores
+the literal paths and digests with the immutable submission ID and revision and
+shows them to reviewers. A decision also records the exact submission ID.
+Workboard has no checkout access or way to verify a file type or digest. If any
+file identity changes, submit a new revision for independent review. Older
+submissions and clients can continue to omit this field.
+
+Stop earlier Workboard servers and other direct database writers before
+upgrading. The first successful artifact submission atomically promotes the
+database from format 6 to format 7. Until then, an upgraded database remains
+compatible with format 6. Earlier Workboard binaries refuse to open a format 7
+database. To roll back the binary after artifact use, retain the format 7 database
+and restore a pre-artifact backup to a separate location. That backup reflects
+the board and approval history as of its capture.
 
 ## Links, discussion and history
 
@@ -192,6 +217,15 @@ and sprint planning, issue edits and transitions, assignment, comments, links,
 evidence submission for unleased work, and independent review. Viewer and activity
 administrator keys are read-only and cannot use `/api/commands`. Local DB/CLI/MCP
 operator access remains trusted by OS permissions.
+
+Open a parent issue’s **Child issues** section to see each direct child’s current
+assignee, submission, artifact manifest count and matching review. The submission
+revision link opens the exact child submission. A canceled child can satisfy a
+dependency while having no current submission. The section also identifies when
+the parent reviewer authored a child’s current submission. This attribution uses
+the recorded submitter, and existing review permissions and closure rules apply.
+Workboard records artifact manifests and review decisions. An independent evaluator
+must compare submitted digests with the actual files and check their behavior.
 
 | Endpoint | Behavior |
 | --- | --- |

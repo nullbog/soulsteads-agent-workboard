@@ -13,6 +13,26 @@ use crate::store::Error;
 use rusqlite::{Connection, TransactionBehavior};
 
 pub const VERSION: i64 = 6;
+pub const ARTIFACT_VERSION: i64 = 7;
+
+/// Activate the artifact document format in the same transaction as its first
+/// write. Earlier binaries can still open boards without artifact submissions.
+pub(crate) fn enable_submission_artifacts(conn: &Connection) -> Result<(), Error> {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? < ARTIFACT_VERSION {
+        conn.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS preserve_submission_artifact
+             BEFORE UPDATE OF doc ON issues
+             WHEN json_type(OLD.doc,'$.submission.artifact') = 'object'
+              AND json_extract(NEW.doc,'$.submission.id') = json_extract(OLD.doc,'$.submission.id')
+              AND json_extract(NEW.doc,'$.submission.artifact') IS NOT json_extract(OLD.doc,'$.submission.artifact')
+             BEGIN
+                 SELECT RAISE(ABORT, 'artifact identity cannot change on an existing submission');
+             END;",
+        )?;
+        conn.pragma_update(None, "user_version", ARTIFACT_VERSION)?;
+    }
+    Ok(())
+}
 
 /// Document fields exposed as virtual generated columns of `issues`.
 const ISSUE_COLUMNS: &[(&str, &str)] = &[
@@ -166,7 +186,8 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Erro
     Ok(false)
 }
 
-/// Brings any older database (or an empty file) up to [`VERSION`], atomically.
+/// Brings an older database (or an empty file) up to the base [`VERSION`], atomically.
+/// Artifact use upgrades it to [`ARTIFACT_VERSION`].
 ///
 /// Every step is idempotent and the version is re-read after taking the write lock,
 /// because several processes may open a database that needs migrating at once: the
@@ -174,12 +195,12 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Erro
 pub fn migrate(conn: &mut Connection) -> Result<(), Error> {
     let newer = || Error::Invalid("database schema is newer than this binary".into());
     let mut version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    if version > VERSION {
+    if version > ARTIFACT_VERSION {
         return Err(newer());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    if version > VERSION {
+    if version > ARTIFACT_VERSION {
         return Err(newer());
     }
     tx.execute_batch(BASE)?;
@@ -242,7 +263,7 @@ pub fn migrate(conn: &mut Connection) -> Result<(), Error> {
                   OR json_type(response,'$.claimed.lease.token') IS NOT NULL;",
         )?;
     }
-    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.pragma_update(None, "user_version", version.max(VERSION))?;
     tx.commit()?;
     Ok(())
 }

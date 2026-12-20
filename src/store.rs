@@ -59,6 +59,44 @@ fn nonempty(s: &str, field: &str) -> Result<()> {
     }
     Ok(())
 }
+fn validate_submission_artifact(artifact: &SubmissionArtifact) -> Result<()> {
+    if artifact.version != 1 {
+        return Err(invalid("unsupported submission artifact version"));
+    }
+    if !(1..=32).contains(&artifact.files.len()) {
+        return Err(invalid("supply 1–32 artifact files"));
+    }
+    let mut paths = HashSet::new();
+    for file in &artifact.files {
+        let path = file.path.as_str();
+        if path.len() > 240
+            || path.contains(['\\', ':'])
+            || path.chars().any(char::is_control)
+            || path.split('/').count() > 32
+            || path
+                .split('/')
+                .any(|segment| segment != segment.trim() || matches!(segment, "" | "." | ".."))
+        {
+            return Err(invalid(
+                "artifact file paths must be normalized project-relative paths",
+            ));
+        }
+        if !paths.insert(path) {
+            return Err(invalid("artifact file paths must be unique"));
+        }
+        if file.sha256.len() != 64
+            || !file
+                .sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err(invalid(
+                "artifact SHA-256 must be 64 lowercase hexadecimal characters",
+            ));
+        }
+    }
+    Ok(())
+}
 fn identifier(s: &str) -> Result<()> {
     if s.is_empty()
         || s.len() > 64
@@ -346,8 +384,25 @@ impl Store {
             .into_iter()
             .filter(|s| Some(&s.project) == selected.as_ref())
             .collect();
+        let blocked_issues = if let Some(project) = &selected {
+            let mut stmt = tx.prepare_cached(
+                "SELECT DISTINCT l.target FROM links l
+                 JOIN issues blocker ON blocker.id=l.source
+                 JOIN issues target ON target.id=l.target
+                 WHERE target.project=?1 AND l.kind=?2
+                 AND blocker.state NOT IN ('done','canceled')
+                 AND target.state NOT IN ('done','canceled')
+                 ORDER BY l.target",
+            )?;
+            stmt.query_map(params![project, encode(&LinkKind::Blocks)?], |r| {
+                r.get::<_, String>(0)
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        } else {
+            vec![]
+        };
         let activity = observation_events(&tx, selected.as_deref(), None, None)?;
-        let mut value = json!({"projects":projects,"project":selected,"agents":all::<Agent>(&tx,"agents")?,"issues":issues,"sprints":sprints,"activity":activity,"server_time":now()});
+        let mut value = json!({"projects":projects,"project":selected,"agents":all::<Agent>(&tx,"agents")?,"issues":issues,"blocked_issues":blocked_issues,"sprints":sprints,"activity":activity,"server_time":now()});
         redact_leases(&mut value);
         tx.commit()?;
         Ok(value)
@@ -1581,6 +1636,7 @@ fn execute(tx: &Transaction<'_>, actor: &str, c: Command) -> Result<Value> {
             lease_token,
             summary,
             evidence,
+            artifact,
         } => {
             let mut i: Issue = get(tx, "issues", &key)?;
             revision(&i, expected_revision)?;
@@ -1601,6 +1657,10 @@ fn execute(tx: &Transaction<'_>, actor: &str, c: Command) -> Result<Value> {
                 nonempty(&e.reference, "evidence reference")?;
                 nonempty(&e.summary, "evidence summary")?;
             }
+            if let Some(artifact) = &artifact {
+                validate_submission_artifact(artifact)?;
+                crate::schema::enable_submission_artifacts(tx)?;
+            }
             i.submission = Some(Submission {
                 id: uuid::Uuid::new_v4().to_string(),
                 actor: actor.into(),
@@ -1608,6 +1668,7 @@ fn execute(tx: &Transaction<'_>, actor: &str, c: Command) -> Result<Value> {
                 revision: i.revision + 1,
                 summary,
                 evidence,
+                artifact,
                 issue_snapshot: json!({"title":i.title,"description":i.description,"acceptance_criteria":i.acceptance_criteria,"metadata":i.metadata,"assignee":i.assignee}),
             });
             i.review = None;
