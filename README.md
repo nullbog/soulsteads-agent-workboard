@@ -22,6 +22,15 @@ For example, one agent can fix a bug while another updates the guide. The releas
 
 *The live board with demo data. [See the screenshots and walkthrough](docs/demo.md).*
 
+<details>
+<summary>See the evidence behind “Done”</summary>
+
+Open a finished issue to see what the worker submitted and what an independent reviewer recorded before it moved to Done.
+
+[![Desktop Workboard issue showing a test report submitted by Forge and an independent approval recorded by the coordinator](docs/screenshots/review-evidence.png)](docs/screenshots/review-evidence.png)
+
+</details>
+
 <a name="try-it"></a>
 
 ## Quickstart

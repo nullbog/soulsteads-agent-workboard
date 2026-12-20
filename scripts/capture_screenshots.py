@@ -108,7 +108,7 @@ def capture(binary: Path, output: Path, chromium: str | None):
         issue("bug", "Recover work after a worker disconnects", "blocked", "sentinel", parent=epic["key"], priority="critical", labels=["reliability"])
         ready = issue("task", "Validate the recovery path across processes", "ready", "sentinel", sprint=sprint["id"], labels=["tests"])
         issue("story", "Capture validation evidence on every issue", "in_review", "sentinel", sprint=sprint["id"], labels=["observability"])
-        issue("task", "Persist board state across restarts", "done", "forge", sprint=sprint["id"], labels=["storage"])
+        reviewed = issue("task", "Persist board state across restarts", "done", "forge", sprint=sprint["id"], labels=["storage"])
         issue("spike", "Explore capability-based work routing", assignee="atlas", labels=["research"])
         issue("story", "Make every agent handoff traceable", "ready", "atlas", parent=epic["key"], labels=["coordination"])
         issue("task", "Validate per-agent access and revocation", "in_review", "sentinel", labels=["access", "tests"])
@@ -167,6 +167,16 @@ def capture(binary: Path, output: Path, chromium: str | None):
                 page.screenshot(path=str(output / "issue-detail.png"), full_page=True)
                 page.get_by_role("button", name="Close issue details").click()
 
+                page.set_viewport_size({"width": 1440, "height": 1024})
+                page.get_by_role("button", name=f"{reviewed['key']}: {reviewed['title']}", exact=True).click()
+                detail = page.locator("#issue-dialog")
+                expect(detail.get_by_role("heading", name="Independent review")).to_be_visible()
+                expect(detail.get_by_text("Independent review confirmed the demo acceptance checks.")).to_be_visible()
+                expect(detail.get_by_text("Demo test report")).to_be_visible()
+                expect(detail.get_by_role("heading", name="Submitted evidence")).to_be_in_viewport()
+                page.screenshot(path=str(output / "review-evidence.png"))
+                page.get_by_role("button", name="Close issue details").click()
+
                 page.set_viewport_size({"width": 1440, "height": 1400})
                 page.get_by_role("button", name="Activity", exact=False).click()
                 expect(page.locator(".activity-list")).to_contain_text("added a comment")
@@ -180,7 +190,7 @@ def capture(binary: Path, output: Path, chromium: str | None):
                 if errors:
                     raise RuntimeError(f"Browser errors during capture: {errors}")
                 browser.close()
-            print(f"Captured five real-app screenshots in {output}")
+            print(f"Captured six real-app screenshots in {output}")
         finally:
             process.terminate()
             try:
