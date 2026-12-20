@@ -55,6 +55,34 @@ function symbol(drawing) {
   return svg;
 }
 const params = new URLSearchParams(location.search);
+const attentionReasons = [
+  ["review", "Awaiting review"],
+  ["review-mine", "I can review"],
+  ["review-other", "Others review"],
+  ["changes", "Changes requested"],
+  ["closure", "Closure pending"],
+  ["expired", "Expired claims"],
+  ["blocked", "Blockers"],
+  ["evidence", "Evidence needed"],
+  ["inactive", "Inactive owner"],
+];
+const attentionOwners = [
+  ["mine", "My assignments"],
+  ["other", "Other owners"],
+  ["assigned", "Assigned"],
+  ["unassigned", "Unassigned"],
+];
+const attentionSorts = ["priority", "oldest", "newest"];
+function attentionFiltersFrom(query = new URLSearchParams()) {
+  const reason = query.get("reason");
+  const owner = query.get("owner");
+  const sort = query.get("sort");
+  return {
+    reason: attentionReasons.some(([value]) => value === reason) ? reason : "",
+    owner: attentionOwners.some(([value]) => value === owner) ? owner : "",
+    sort: attentionSorts.includes(sort) ? sort : "priority",
+  };
+}
 let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
 let authVersion = 0;
@@ -62,9 +90,10 @@ let selectedProject = params.get("project") || "";
 let selectedSprint = params.get("sprint") || "";
 function workspaceView(query) {
   const requested = query.get("view");
-  return ["board", "agents", "activity", "planning"].includes(requested) ? requested : "board";
+  return ["board", "attention", "agents", "activity", "planning"].includes(requested) ? requested : "board";
 }
 let view = workspaceView(params);
+let attentionFilters = view === "attention" ? attentionFiltersFrom(params) : attentionFiltersFrom();
 let snapshot = null;
 let signature = "";
 let refreshing = false;
@@ -74,12 +103,17 @@ let streamToken = "";
 let streamAbort = null;
 let wakeTimer = 0;
 let detailKey = null;
-let detailBoardOpener = null;
+let detailSubmission = null;
+let detailHistoryEntry = null;
+let focusSubmission = false;
+let detailOpener = null;
+let detailClosedByHistory = false;
 let createIssueOpener = null;
 let detail = null;
 let detailVersion = 0;
 let detailSignature = "";
 let detailRead = 0;
+let detailReload = null;
 let activityExtra = [];
 let activityCursor = null;
 let activityLoaded = false;
@@ -106,7 +140,17 @@ const issueTransitions = {
   done: ["backlog"],
   canceled: ["backlog"],
 };
-let pendingIssue = params.get("issue");
+let pendingDetail = linkedIssue(params);
+
+function linkedIssue(route) {
+  const key = route.get("issue");
+  return key ? {
+    key,
+    submission: route.get("submission"),
+    project: route.get("project") || "",
+    attention: workspaceView(route) === "attention",
+  } : null;
+}
 
 function h(tag, props = {}, ...children) {
   const node = document.createElement(tag);
@@ -215,16 +259,29 @@ function issueLink(key, title, props = {}) {
     title || key,
   );
 }
-function updateUrl({ push = false } = {}) {
+function workspaceUrl(key, submission, project = selectedProject, sprint = selectedSprint) {
   const url = new URL(location.href);
   url.search = "";
-  if (selectedProject) url.searchParams.set("project", selectedProject);
-  if (selectedSprint) url.searchParams.set("sprint", selectedSprint);
+  if (project) url.searchParams.set("project", project);
+  if (sprint) url.searchParams.set("sprint", sprint);
   if (view !== "board") url.searchParams.set("view", view);
-  if (detailKey) url.searchParams.set("issue", detailKey);
+  if (view === "attention" && project === selectedProject) {
+    const { reason, owner, sort } = attentionFilters;
+    if (reason) url.searchParams.set("reason", reason);
+    if (owner) url.searchParams.set("owner", owner);
+    if (sort !== "priority") url.searchParams.set("sort", sort);
+  }
+  if (key) {
+    url.searchParams.set("issue", key);
+    if (submission) url.searchParams.set("submission", submission);
+  }
+  return url;
+}
+function updateUrl({ push = false, detailEntry = null } = {}) {
+  const url = workspaceUrl(detailKey, detailSubmission);
   if (url.href === location.href) return;
-  if (push) history.pushState(null, "", url);
-  else history.replaceState(null, "", url);
+  if (push) history.pushState(detailEntry, "", url);
+  else history.replaceState(detailKey ? history.state : null, "", url);
 }
 function connection(ok, text) {
   $("#connection").textContent = text;
@@ -383,12 +440,18 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   operation.busy = true;
   operations.set(identity, operation);
   let accepted = false;
+  const retainedAction = command.op === "issue_review"
+    ? form.querySelector(command.approved ? '[value="approve"]' : '[value="request_changes"]')
+    : command.op === "issue_transition" ? form.querySelector('button[type="submit"]') : null;
   const editable = [...form.querySelectorAll("input, textarea, select, button[data-disable-while-submitting]")].filter((input) => !input.disabled);
   for (const input of editable) input.disabled = true;
   if (target) detailDraft++;
   form.dataset.saving = "true";
   form.setAttribute("aria-busy", "true");
-  for (const button of form.querySelectorAll('button[type="submit"]')) button.disabled = true;
+  for (const button of form.querySelectorAll('button[type="submit"]')) {
+    if (button === retainedAction) button.setAttribute("aria-disabled", "true");
+    else button.disabled = true;
+  }
   setManagementStatus(form, "Submitting once…");
   if (target) $("#reload-issue").disabled = true;
   try {
@@ -404,6 +467,7 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
     if (version === authVersion && command.op === "sprint_create") sprintDrafts.delete(command.project);
     if (!current()) return;
     delete form.dataset.dirty;
+    if (retainedAction) form.dataset.acceptedRevision = result.revision;
     form.dataset.saving = "readback";
     if (target) issueActionNotice = successMessage;
     setManagementStatus(form, successMessage, "success");
@@ -439,13 +503,25 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
       for (const button of form.querySelectorAll('button[type="submit"]')) {
         // A separate draft may delay rebuilding the detail. Do not offer the
         // old revision again after a successful command.
-        button.disabled = accepted && (command.expected_revision !== undefined || operation.accepted);
+        if (button === retainedAction) {
+          if (!accepted) button.removeAttribute("aria-disabled");
+        } else {
+          button.disabled = accepted && (command.expected_revision !== undefined || operation.accepted);
+        }
       }
     }
     $("#reload-issue").disabled = Boolean($("#detail-content form[data-saving]"));
   }
 }
 function authPrompt(message = "") {
+  if (writerAuthVersion === authVersion) {
+    attentionFilters = attentionFiltersFrom();
+    if (view === "attention") {
+      const url = new URL(location.href);
+      for (const parameter of ["reason", "owner", "sort"]) url.searchParams.delete(parameter);
+      history.replaceState(history.state, "", url);
+    }
+  }
   authVersion++;
   writerAgent = null;
   writerAuthVersion = -1;
@@ -480,6 +556,7 @@ function authPrompt(message = "") {
   $("#refresh").disabled = false;
   detailVersion++;
   detailKey = null;
+  detailSubmission = null;
   detail = null;
   activityExtra = [];
   activityCursor = null;
@@ -509,6 +586,8 @@ function authPrompt(message = "") {
   document.title = "Agent Workboard";
   replaceOptions($("#assignee"), [], "All agents");
   replaceOptions($("#sprint"), [], "All sprints");
+  replaceOptions($("#attention-sprint"), [], "All sprints");
+  $("#attention-filters").hidden = $("#attention-results").hidden = true;
   $("#error").hidden = true;
   $("#issue-count").textContent = "0";
   $("#nav-agent-count").textContent = "0";
@@ -710,7 +789,7 @@ async function refresh(initial = null) {
     selectProjectWithSprintDraft(data.project || "");
     const recovery = $("#project-link-recovery");
     if (linkedProjectUnavailable) {
-      pendingIssue = null;
+      pendingDetail = null;
       if ($("#issue-dialog").open) $("#issue-dialog").close();
       detailKey = detail = null;
       detailVersion++;
@@ -718,6 +797,7 @@ async function refresh(initial = null) {
       activityCursor = null;
       activityLoaded = false;
       view = "board";
+      attentionFilters = attentionFiltersFrom();
       clearFilters({ writeUrl: false });
       signature = "";
       recovery.dataset.project = selectedProject;
@@ -756,10 +836,10 @@ async function refresh(initial = null) {
       render();
     }
     updateLeases();
-    if (pendingIssue) {
-      const key = pendingIssue;
-      pendingIssue = null;
-      openIssue(key);
+    if (pendingDetail) {
+      const linked = pendingDetail;
+      pendingDetail = null;
+      if (!linked.project || linked.project === selectedProject) openLinkedIssue(linked);
     }
     if (detailKey) await refreshDetail();
     updateUrl();
@@ -831,13 +911,74 @@ function isWorkingIssue(issue) {
 function leaseExpired(issue, now) {
   return Boolean(issue.lease && issue.lease.expires_at * 1000 <= now);
 }
+function inactiveAssignee(issue) {
+  return snapshot?.agents.some((agent) => agent.id === issue.assignee && !agent.active);
+}
+const inactiveAssignmentHint = "Reactivate the assignee or assign an active agent to restart work.";
+function issueHandoff(issue, blocked, now) {
+  const expired = leaseExpired(issue, now);
+  const assignee = agentName(issue.assignee);
+  const inactive = inactiveAssignee(issue);
+  const owner = inactive ? `${assignee} (inactive)` : expired ? `${assignee} (last recorded)` : assignee;
+  const worker = issue.state !== "in_progress" || expired || inactive ? "None"
+    : issue.lease ? assignee
+    : issue.assignee ? `${assignee} (no lease)` : "Unassigned";
+  const canManage = Boolean(writerAgent && token && !adminSession);
+  const handoff = (category, reason, actor, action = "Open issue", hint = "") =>
+    ({ owner, worker, category, reason, actor, action, hint });
+
+  if (inactive && isOpenIssue(issue))
+    return handoff("inactive", "Inactive assignee", "Active board agent", canManage ? "Inspect assignment" : "Open issue", inactiveAssignmentHint);
+  if (expired) return handoff("expired", "Expired claim", "Eligible agent", canManage ? "Inspect assignment" : "Open issue");
+  if (blocked || issue.state === "blocked")
+    return handoff("blocked", blocked ? "Unresolved dependency" : "Blocked status", issue.assignee ? assignee : "Unassigned");
+  if (issue.state === "in_review" && issue.submission) {
+    const review = issue.review?.submission_id === issue.submission.id ? issue.review : null;
+    if (review?.approved) return handoff("closure", "Approved · awaiting closure", "Active board agent", canManage ? "Inspect closure" : "Open submission");
+    if (review) return handoff("changes", "Changes requested", assignee,
+      canManage && writerAgent.id === issue.assignee ? "Inspect requested changes" : "Open submission");
+    if (issue.review) return handoff("evidence", "Review record needs verification", "Unknown", "Open submission",
+      "The recorded decision references a different submission.");
+    const workerCanSee = canManage && [issue.assignee, issue.submission.actor].includes(writerAgent.id);
+    const canReview = canManage && !workerCanSee;
+    return handoff(canReview ? "review-mine" : "review-other",
+      workerCanSee ? "Review awaits another agent" : "Awaiting independent review", "Independent reviewer (unassigned)",
+      canReview ? "Review available to you" : "Open submission");
+  }
+  if (issue.state === "in_review" || (issue.state === "in_progress" && !issue.lease))
+    return handoff("evidence", "Evidence not submitted", assignee,
+      canManage && writerAgent.id === issue.assignee && issue.state === "in_progress" ? "Inspect evidence form" : "Open issue");
+  return handoff(null, null, isOpenIssue(issue) ? assignee : "None");
+}
+function handoffFields(handoff, props) {
+  return h("dl", props,
+    property("Accountable owner", handoff.owner),
+    property("Current worker", handoff.worker),
+    property("Next actor", handoff.actor));
+}
+function updateDetailHandoff(now) {
+  const fields = $("#detail-handoff");
+  if (!fields || !detail) return;
+  const { owner, worker, actor, hint } = issueHandoff(detail.issue, detail.blockers.length > 0, now);
+  [owner, worker, actor].forEach((value, index) => {
+    const field = fields.children[index].lastElementChild;
+    if (field.textContent !== value) field.textContent = value;
+  });
+  const notice = $("#detail-handoff-note");
+  if (notice.textContent !== hint) notice.textContent = hint;
+  notice.hidden = !hint;
+  const inactive = Boolean(inactiveAssignee(detail.issue));
+  for (const option of $("#detail-content").querySelectorAll('select[name="state"] option:is([value="done"], [value="in_progress"])')) {
+    option.disabled = inactive;
+  }
+}
 function renderMetrics(now = Date.now() + serverOffset) {
   const issues = snapshot.issues;
   const working = issues.filter(isWorkingIssue);
-  const inFlight = working.filter((i) => !leaseExpired(i, now));
+  const inFlight = working.filter((i) => !leaseExpired(i, now) && !inactiveAssignee(i));
   const done = issues.filter((i) => i.state === "done").length;
   const blocked = issues.filter((i) => i.state === "blocked").length;
-  const expired = working.length - inFlight.length;
+  const expired = working.filter((i) => leaseExpired(i, now)).length;
   metricsExpired = expired;
   const busy = new Set(inFlight.map((i) => i.assignee).filter(Boolean));
   const metrics = [
@@ -907,7 +1048,10 @@ function updateLeases() {
     const expired = snapshot.issues.filter(
       (i) => isWorkingIssue(i) && leaseExpired(i, now),
     ).length;
-    if (expired !== metricsExpired) renderMetrics(now);
+    if (expired !== metricsExpired) {
+      renderMetrics(now);
+      if (view === "attention") renderAttention(now);
+    }
     if (view === "agents") {
       document.querySelectorAll(".agent-card").forEach((card) => {
         const workload = agentWorkloads.get(card);
@@ -915,6 +1059,7 @@ function updateLeases() {
       });
     }
   }
+  updateDetailHandoff(now);
   document.querySelectorAll("[data-expires]").forEach((node) => {
     const seconds = Math.ceil(
       Number(node.dataset.expires) - now / 1000,
@@ -1086,19 +1231,115 @@ function renderBoard() {
   );
 }
 function updateAgentWorkload(workload, now) {
-  const { active, working, status, flightCount, recovery } = workload;
+  const { active, working, open, status, flightCount, recovery } = workload;
   const expired = working.filter((i) => leaseExpired(i, now)).length;
   if (workload.expired === expired) return;
   workload.expired = expired;
-  const inFlight = working.length - expired;
+  const inFlight = active ? working.length - expired : 0;
   status.textContent = !active ? "Inactive" : inFlight ? "Working"
     : expired ? "Awaiting recovery" : "Available";
   status.classList.toggle("recovering", active && !inFlight && expired > 0);
   flightCount.textContent = inFlight;
-  recovery.hidden = expired === 0;
-  recovery.textContent = expired
-    ? `${expired} expired ${expired === 1 ? "lease" : "leases"} · awaiting recovery`
-    : "";
+  const recoveryNote = !active && open ? `${open} open ${open === 1 ? "assignment requires" : "assignments require"} recovery`
+    : expired ? `${expired} expired ${expired === 1 ? "lease" : "leases"} · awaiting recovery` : "";
+  recovery.hidden = !recoveryNote;
+  recovery.textContent = recoveryNote;
+}
+function syncAttentionControls() {
+  const hasAgent = Boolean(writerAgent && token && !adminSession);
+  const roleChoices = (choices, personal, selected) => choices.flatMap(([value, label]) =>
+    hasAgent || !personal.includes(value) ? [[value, label]] :
+      value === selected ? [[value, "Unavailable with this key"]] : []);
+  const sprintNames = new Map();
+  for (const sprint of snapshot.sprints)
+    sprintNames.set(sprint.name, (sprintNames.get(sprint.name) || 0) + 1);
+  const sprints = snapshot.sprints.map((sprint) => [sprint.id, sprintNames.get(sprint.name) === 1
+    ? sprint.name : `${sprint.name} · ${sprint.state} · ${sprint.id.slice(0, 8)}`]);
+  if (selectedSprint && !hasSelectedSprint()) sprints.push([selectedSprint, "Unavailable sprint"]);
+  const sync = (name, first, choices, selected) => {
+    const select = $(`#attention-${name}`);
+    const options = [["", first], ...choices];
+    if (select.options.length !== options.length || options.some(([value, label], index) =>
+      select.options[index].value !== value || select.options[index].textContent !== label)) {
+      replaceOptions(select, choices, first);
+    }
+    select.value = selected;
+  };
+  const { reason, owner, sort } = attentionFilters;
+  sync("sprint", "All sprints", sprints, selectedSprint);
+  sync("reason", "All reasons", roleChoices(attentionReasons, ["review-mine", "review-other"], reason), reason);
+  sync("owner", "All owners", roleChoices(attentionOwners, ["mine", "other"], owner), owner);
+  $("#attention-sort").value = sort;
+  $("#attention-reset").hidden = !(selectedSprint || reason || owner || sort !== "priority");
+}
+function ownerMatches(issue, owner) {
+  switch (owner) {
+    case "mine": return Boolean(writerAgent && issue.assignee === writerAgent.id);
+    case "other": return Boolean(writerAgent && issue.assignee && issue.assignee !== writerAgent.id);
+    case "assigned": return Boolean(issue.assignee);
+    case "unassigned": return !issue.assignee;
+    default: return true;
+  }
+}
+function attentionEmpty(sprintUnavailable, roleUnavailable, filtered) {
+  const restore = "Reset the view to see the project’s handoffs.";
+  if (sprintUnavailable) return empty("This sprint is unavailable", `Choose another sprint. ${restore}`);
+  if (roleUnavailable) return empty("This filter needs an active agent key", `Choose another filter. ${restore}`);
+  if (filtered) return empty("No handoffs match these filters", restore);
+  return empty("Nothing needs attention", "Expired claims, blockers and review handoffs for this project appear here.");
+}
+function renderAttention(now = Date.now() + serverOffset) {
+  const content = $("#content");
+  const active = document.activeElement;
+  const focusedIssue = content.contains(active) ? active.dataset.attentionIssue : null;
+  const blocked = new Set(snapshot.blocked_issues);
+  const handoffs = snapshot.issues.filter(isOpenIssue)
+    .map((issue) => ({ issue, handoff: issueHandoff(issue, blocked.has(issue.key), now) }))
+    .filter(({ handoff }) => handoff.category);
+  const { reason, owner, sort } = attentionFilters;
+  const sprintUnavailable = selectedSprint && !hasSelectedSprint();
+  const roleUnavailable = !writerAgent && (["review-mine", "review-other"].includes(reason) || ["mine", "other"].includes(owner));
+  const items = sprintUnavailable || roleUnavailable ? [] : handoffs.filter(({ issue, handoff }) =>
+    (!selectedSprint || issue.sprint === selectedSprint) && ownerMatches(issue, owner) &&
+    (!reason || (reason === "review" ? handoff.category.startsWith("review-") : handoff.category === reason)));
+  const priorityOrder = ["critical", "high", "medium", "low"];
+  items.sort(({ issue: a }, { issue: b }) => {
+    const difference = sort === "oldest" ? a.updated_at - b.updated_at :
+      sort === "newest" ? b.updated_at - a.updated_at :
+        priorityOrder.indexOf(a.priority) - priorityOrder.indexOf(b.priority);
+    return difference || a.key.localeCompare(b.key, undefined, { numeric: true });
+  });
+  syncAttentionControls();
+  const status = $("#attention-count");
+  const count = `${items.length} of ${handoffs.length} project handoffs`;
+  if (status.textContent !== count) status.textContent = count;
+  content.replaceChildren(items.length ? h("ul", { className: "attention-list" },
+    items.map(({ issue, handoff }) => {
+      const submission = issue.submission?.id;
+      return h("li", { className: "attention-row" },
+        h("div", { className: "attention-title" },
+          h("div", { className: "attention-row-context" }, h("span", { className: "mono" }, issue.key),
+            sort === "priority" ? priority(issue.priority)
+              : h("time", { datetime: new Date(issue.updated_at * 1000).toISOString() }, absoluteTime(issue.updated_at))),
+          h("h3", {}, issue.title),
+          h("p", {}, handoff.reason),
+          handoff.hint ? h("p", {}, handoff.hint) : null),
+        handoffFields(handoff, { className: "attention-fields" }),
+        h("a", {
+          className: "issue-link", href: workspaceUrl(issue.key, submission).href,
+          "data-attention-issue": issue.key, "aria-label": `${handoff.action} · ${issue.key}`,
+          onClick: (event) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            openIssue(issue.key, { submission, push: true });
+          },
+        }, handoff.action));
+    })) : attentionEmpty(sprintUnavailable, roleUnavailable, selectedSprint || reason || owner));
+  if (focusedIssue && !active.isConnected && document.activeElement === document.body) {
+    const replacement = [...content.querySelectorAll("[data-attention-issue]")]
+      .find((link) => link.dataset.attentionIssue === focusedIssue);
+    (replacement || $("#attention-reason")).focus({ preventScroll: true });
+  }
 }
 function renderAgents() {
   const content = $("#content");
@@ -1185,7 +1426,7 @@ function renderAgents() {
               : null,
           ),
         );
-        agentWorkloads.set(card, { active: agent.active, working, status, flightCount, recovery });
+        agentWorkloads.set(card, { active: agent.active, working, open: open.length, status, flightCount, recovery });
         return card;
       }),
     ),
@@ -1334,6 +1575,7 @@ function renderProjectLoading() {
   $("#updated").textContent = "Waiting for selected project";
   $("#error").hidden = true;
   $("#metrics").hidden = $("#section-heading").hidden = true;
+  $("#attention-filters").hidden = $("#attention-results").hidden = true;
   $("#content").setAttribute("aria-busy", "true");
   $("#content").replaceChildren(empty("Switching projects", "Loading the latest work…"));
 }
@@ -1352,6 +1594,12 @@ function render() {
       "A clear view of what your agents are building.",
       "All issues",
       "Grouped by status",
+    ],
+    attention: [
+      "Needs attention",
+      "Find unresolved issues and see who can take the next step.",
+      "Open handoffs",
+      "",
     ],
     agents: [
       "Agents",
@@ -1385,9 +1633,14 @@ function render() {
   );
   $("#section-note").textContent = note;
   $("#filters").hidden = view !== "board";
+  const showAttentionFilters = view === "attention" && Boolean(snapshot.projects.length);
+  $("#attention-filters").hidden = $("#attention-results").hidden = !showAttentionFilters;
+  $("#section-note").hidden = view === "attention";
+  $("#issue-count").hidden = view === "attention";
   $("#issue-create-notice").hidden = view !== "board" || !$("#issue-create-notice").textContent;
   $("#planning-tools").hidden = view !== "planning";
-  $("#metrics").hidden = $("#section-heading").hidden = $("#content").hidden = globalActivity;
+  $("#section-heading").hidden = $("#content").hidden = globalActivity;
+  $("#metrics").hidden = globalActivity || view === "attention";
   $(".heading-note").hidden = globalActivity;
   $("#board-summary-toggle").hidden = view !== "board" || !snapshot.issues.length;
   if (view !== "board") $("#board-status-jump").hidden = true;
@@ -1406,6 +1659,7 @@ function render() {
     );
     $("#issue-count").textContent = "0";
   } else if (view === "board") renderBoard();
+  else if (view === "attention") renderAttention();
   else if (view === "agents") renderAgents();
   else renderActivity();
   updateLeases();
@@ -1485,9 +1739,10 @@ function artifactUrl(reference) {
     return null;
   }
 }
-function submittedEvidence(items) {
+function submittedEvidence(items, { link = true } = {}) {
+  if (!items?.length) return h("p", { className: "muted prose" }, "No evidence references recorded.");
   return h("ul", { className: "evidence-list" }, items.map(({ reference, summary }) => {
-    const href = artifactUrl(reference);
+    const href = link ? artifactUrl(reference) : null;
     return h("li", {},
       h("p", { className: "prose" }, summary),
       h("code", { className: "evidence-reference" }, reference),
@@ -1497,6 +1752,234 @@ function submittedEvidence(items) {
       }, "Open artifact") : null,
     );
   }));
+}
+function submittedCriteria(submission) {
+  const criteria = submission.issue_snapshot?.acceptance_criteria;
+  if (!Array.isArray(criteria)) return h("p", { className: "muted prose" }, "Submitted criteria unavailable.");
+  if (!criteria.length) return h("p", { className: "muted prose" }, "No criteria were submitted.");
+  return h("ul", { className: "criteria" }, criteria.map((criterion) => h("li", {}, criterion)));
+}
+function artifactFiles(artifact) {
+  return h("ul", { className: "evidence-list" }, artifact.files.map((file) => h("li", {},
+    h("p", {}, h("code", { className: "evidence-reference" }, file.path)),
+    h("p", {}, "SHA-256 ", h("code", { className: "evidence-reference" }, file.sha256)))));
+}
+function artifactChanged(current, earlier) {
+  if (!current || !earlier) return Boolean(current) !== Boolean(earlier);
+  if (current.version !== earlier.version || current.files.length !== earlier.files.length) return true;
+  const earlierDigests = new Map(earlier.files.map(({ path, sha256 }) => [path, sha256]));
+  return current.files.some(({ path, sha256 }) => earlierDigests.get(path) !== sha256);
+}
+function submissionIdentity(submission) {
+  return h("div", {},
+    h("p", { className: "prose" }, `${submission.actor} · revision ${submission.revision}: ${submission.summary}`),
+    h("p", { className: "muted prose submission-id" }, "Submission ID ", h("code", {}, submission.id)));
+}
+function submissionRecord(submission, { link = true } = {}) {
+  const artifact = submission.artifact;
+  return h("div", { className: "single-submission" },
+    submissionIdentity(submission),
+    h("h4", {}, "Submitted criteria"),
+    submittedCriteria(submission),
+    submittedEvidence(submission.evidence, { link }),
+    artifact ? h("div", {},
+      h("h4", {}, `Submitted artifact identity · version ${artifact.version}`),
+      h("p", { className: "prose" }, "The worker supplied these paths and SHA-256 digests."),
+      artifactFiles(artifact)) : null,
+    h("details", {}, h("summary", {}, "Submitted issue snapshot"),
+      h("pre", { className: "metadata" }, JSON.stringify(submission.issue_snapshot, null, 2))));
+}
+function historyIncomplete() {
+  return Boolean(detail.activity.next_before || detail.activity.gaps?.length);
+}
+function comparisonRow(title, current, earlier, changed = false) {
+  return h("div", { className: "comparison-row" },
+    h("h4", {}, title, changed ? h("span", { className: "comparison-change" }, "Changed") : null),
+    h("dl", { className: "comparison-pair" },
+      h("div", { "data-comparison-side": "current" }, h("dt", {}, "Current"), h("dd", {}, current)),
+      h("div", { "data-comparison-side": "earlier" }, h("dt", {}, "Earlier"), h("dd", {}, earlier))));
+}
+function submissionComparison(issue) {
+  const current = issue.submission;
+  const previousPanel = $("#submission-comparison");
+  const sameSubmission = previousPanel?.dataset.submissionId === current.id;
+  const expanded = sameSubmission && previousPanel.open;
+  const previousSelection = sameSubmission ? previousPanel.querySelector("select")?.value : null;
+  const earlier = new Map();
+  const reviews = new Map();
+  for (const event of detail.activity.items) {
+    const submission = event.action === "evidence_submitted" && event.data?.submission;
+    if (submission?.id && submission.id !== current.id) earlier.set(submission.id, submission);
+    const review = event.action === "review_recorded" && event.data?.review;
+    if (review?.submission_id) reviews.set(review.submission_id, review);
+  }
+  const submissions = [...earlier.values()].sort((a, b) => b.revision - a.revision);
+  const incomplete = historyIncomplete();
+  if (!submissions.length && !incomplete && !sameSubmission) return null;
+  const selected = earlier.get(previousSelection) || submissions[0];
+  const content = h("div", { id: "submission-comparison-content" });
+  const comparison = h("details", {
+    id: "submission-comparison", open: expanded, "data-submission-id": current.id, "data-has-pair": Boolean(selected),
+    onToggle: () => {
+      if (comparison.open && !content.hasChildNodes()) draw();
+    },
+  }, h("summary", { id: "submission-comparison-toggle" }, "Compare submissions"), content);
+  function draw() {
+    const pairs = h("div", {});
+    const label = "Earlier submission";
+    const picker = submissions.length ? managementField(label, h("select", {
+      id: "submission-comparison-select",
+      "aria-label": label,
+      onChange: (event) => showPair(earlier.get(event.currentTarget.value)),
+    }, submissions.map((item) => {
+      const review = reviews.get(item.id);
+      return h("option", { value: item.id, selected: item.id === selected?.id },
+        `Revision ${item.revision}${review ? (review.approved ? " · Approved" : " · Changes requested") : ""}`);
+    }))) : h("p", { className: "muted prose" }, incomplete
+      ? "No earlier submissions are loaded." : "No earlier submission was found.");
+    if (selected) showPair(selected);
+    const paging = incomplete ? h("div", { className: "comparison-history" },
+      h("p", { className: "muted prose" }, "Only loaded submissions are listed. Earlier records may be missing."),
+      detailPaging("events", detail.activity, true)) : null;
+    content.replaceChildren(...[
+      picker,
+      paging,
+      pairs,
+    ].filter(Boolean));
+
+    function showPair(item) {
+      const review = issue.review?.submission_id === current.id ? issue.review : null;
+      const earlierReview = reviews.get(item.id);
+      const noReview = (message = "No independent review was recorded for this submission.") =>
+        h("p", { className: "muted prose" }, message);
+      const changed = (a, b) => JSON.stringify(a) !== JSON.stringify(b);
+      const currentCriteria = current.issue_snapshot?.acceptance_criteria;
+      const earlierCriteria = item.issue_snapshot?.acceptance_criteria;
+      const earlierIdentity = submissionIdentity(item);
+      earlierIdentity.append(h("a", {
+        className: "issue-link", id: "submission-comparison-earlier",
+        href: workspaceUrl(issue.key, item.id).href,
+        onClick: (event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          openIssue(issue.key, { submission: item.id, push: true, fromHistoryRecord: true });
+        },
+      }, "Open earlier submission"));
+      const files = (artifact) => artifact ? h("div", {},
+        h("p", { className: "muted prose" }, `Manifest version ${artifact.version}`), artifactFiles(artifact)) :
+        h("p", { className: "muted prose" }, "No artifact manifest was recorded.");
+      pairs.replaceChildren(
+        comparisonRow("Review decision", review ? recordedReview(review, false) : noReview(),
+          earlierReview ? recordedReview(earlierReview, false) : noReview(incomplete
+            ? "The loaded history has no decision for this submission. Check earlier history."
+            : undefined)),
+        h("p", { className: "comparison-source prose" },
+          "Workboard records reviewer decisions and worker evidence. External checks and artifact bytes require independent verification."),
+        comparisonRow("Submission", submissionIdentity(current), earlierIdentity),
+        comparisonRow("Submitted criteria", submittedCriteria(current), submittedCriteria(item),
+          Array.isArray(currentCriteria) && Array.isArray(earlierCriteria) && changed(currentCriteria, earlierCriteria)),
+        comparisonRow("Evidence references", submittedEvidence(current.evidence),
+          submittedEvidence(item.evidence, { link: false }), changed(current.evidence, item.evidence)),
+        comparisonRow("Worker-reported artifact identity", files(current.artifact), files(item.artifact),
+          artifactChanged(current.artifact, item.artifact)));
+    }
+  }
+  if (expanded) draw();
+  return comparison;
+}
+function earlierSubmissionView() {
+  return Boolean(detailSubmission && detailSubmission !== detail.issue.submission?.id);
+}
+function earlierSubmissionRecord() {
+  const { activity } = detail;
+  const historical = activity.items.find((event) => event.action === "evidence_submitted" &&
+    event.data?.submission?.id === detailSubmission)?.data.submission;
+  const decision = activity.items.find((event) => event.action === "review_recorded" &&
+    event.data?.review?.submission_id === detailSubmission)?.data;
+  const incomplete = historyIncomplete();
+  const partial = incomplete && (!historical || !decision);
+  const message = historical ? "This submission has been superseded."
+    : partial ? "This submission is no longer current. Browse issue history for earlier records."
+    : "This submission is unavailable in this issue’s history.";
+  return h("div", { "data-history-partial": partial },
+    h("p", { className: "prose", role: "status" }, message),
+    historical ? submissionRecord(historical, { link: false }) : null,
+    historical ? h("div", {},
+      h("h4", {}, `Independent review of submission revision ${historical.revision}`),
+      decision ? recordedReview(decision.review) : h("p", { className: "muted prose" }, incomplete
+        ? "Load earlier issue history to check for a decision on this submission."
+        : "No independent review was recorded for this submission.")) : null);
+}
+function recordedReview(review, includeSource = true) {
+  return h("div", {},
+    h("p", { className: "prose" }, `${review.actor}: ${review.approved ? "Approved" : "Changes requested"}. ${review.note}`),
+    includeSource ? h("p", { className: "muted prose" }, "Review record only. Workboard does not verify external outcomes.") : null);
+}
+function childSubmissionLink(issue, submission) {
+  const label = `Submission revision ${submission.revision}`;
+  return h("a", {
+    className: "issue-link",
+    href: workspaceUrl(issue.key, submission.id, issue.project),
+    "aria-label": `${issue.key} · ${label}`,
+    onClick: (event) => {
+      if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      openIssue(issue.key, { submission: submission.id, push: true, fromHistoryRecord: true });
+    },
+  }, label);
+}
+function childIssuesSection(issue, children) {
+  const parentReviewer = issue.submission && issue.review?.submission_id === issue.submission.id
+    ? issue.review.actor : null;
+  const section = detailSection("Child issues", h("ul", { className: "child-issues" },
+    children.map((child) => {
+      const submission = child.submission;
+      const review = submission && child.review?.submission_id === submission.id ? child.review : null;
+      const files = submission?.artifact?.files.length;
+      return h("li", { "data-child-issue": child.key },
+        h("div", { className: "child-issue-heading" },
+          stateBadge(child.state), issueLink(child.key, `${child.key} · ${child.title}`)),
+        h("dl", { className: "child-issue-evidence" },
+          property("Assigned to", child.assignee || "Unassigned"),
+          property("Current submission", submission
+            ? h("span", {}, childSubmissionLink(child, submission), ` by ${submission.actor}`)
+            : "No current submission"),
+          submission ? property("Artifact manifest", files
+            ? `${files} ${files === 1 ? "file" : "files"} reported` : "No manifest submitted") : null,
+          submission ? property("Review", review
+            ? `${review.approved ? "Approved" : "Changes requested"} by ${review.actor}`
+            : "No decision for this submission") : null),
+        parentReviewer && submission?.actor === parentReviewer ? h("p", { className: "muted prose" },
+          `Parent reviewer ${parentReviewer} also authored this child’s current submission.`) : null);
+    })));
+  section.id = "child-issues";
+  return section;
+}
+function childIssueReadingFocus(active, nodes) {
+  const section = active?.closest("#child-issues");
+  if (!section) return null;
+  const child = active.closest("[data-child-issue]")?.dataset.childIssue;
+  const next = nodes.find((node) => node.id === section.id);
+  if (!next) return nodes.find((node) => node.id === "detail-title");
+  const row = [...next.querySelectorAll("[data-child-issue]")].find((item) => item.dataset.childIssue === child);
+  if (!row) return next.querySelector("h3");
+  const link = row.querySelector("a[href]");
+  return link && active.matches("a[href]") && link.href === active.href
+    ? link : row.querySelector("button");
+}
+function earlierSubmissionSection(issue) {
+  const section = detailSection("Earlier submission", h("div", {},
+    issueActionNotice ? h("p", { className: "management-status", role: "status" }, issueActionNotice) : null,
+    h("p", { id: "earlier-issue-status", className: "muted prose" }, `Current issue status: ${stateNames[issue.state]}.`),
+    h("p", { className: "management-readonly" }, "Read-only access. Open the current issue to take action."),
+    earlierSubmissionRecord(),
+    h("button", {
+      className: "issue-link",
+      onClick: () => openIssue(issue.key, { submission: issue.submission?.id, push: true, fromHistoryRecord: true }),
+    }, issue.submission ? "View current submission" : "View current issue")));
+  section.id = "linked-submission";
+  section.querySelector("h3").setAttribute("aria-describedby", "earlier-issue-status");
+  return section;
 }
 function commentHistory() {
   const items = detail.comments.items;
@@ -1570,27 +2053,36 @@ function issueHistoryEvent(event) {
 }
 
 function issueHistory() {
-  return h("div", { id: "issue-events" }, detail.activity.items.map(issueHistoryEvent),
+  // The earlier submission panel already presents its exact audit records.
+  return h("div", { id: "issue-events" }, earlierSubmissionView() ? null : detail.activity.items.map(issueHistoryEvent),
     detailPaging("events", detail.activity));
 }
-function detailPaging(type, page) {
+function comparisonFocusId() {
+  const active = document.activeElement;
+  return active?.closest("#submission-comparison") ? active.id || "submission-comparison-toggle" : null;
+}
+function detailPaging(type, page, inComparison = false) {
   const gap = page.gaps?.[0];
   if (gap) {
     return [
       h("p", { role: "status", className: "muted prose" },
         "Live updates may have skipped entries. Check for earlier updates to fill in this list."),
-      detailMore(type, "Check for earlier updates", gap),
+      detailMore(type, "Check for earlier updates", gap, inComparison),
     ];
   }
   if (!page.next_before) return null;
-  return detailMore(type, type === "events" ? "Load earlier history" : "Load earlier comments");
+  return detailMore(type, type === "events" ? "Load earlier history" : "Load earlier comments", null, inComparison);
 }
-function detailMore(type, label, gap) {
+function detailMore(type, label, gap, inComparison) {
   const field = type === "events" ? "activity" : "comments";
   const container = type === "events" ? "#issue-events" : "#issue-comments";
+  const pagingSource = inComparison ? "#submission-comparison-content" : container;
+  const pagingControls = type === "events"
+    ? "#issue-events .load-more, #submission-comparison-content .load-more" : "#issue-comments .load-more";
   return h(
     "button",
     {
+      id: inComparison ? "submission-comparison-load" : null,
       className: "load-more",
       disabled: detailPageRequests.get(field)?.version === detailVersion,
       onClick: async (event) => {
@@ -1602,9 +2094,11 @@ function detailMore(type, label, gap) {
         };
         const ownsFocus = document.activeElement === button;
         const current = () => detailVersion === request.version && detailKey === request.key && detail;
+        const announce = (message) => $(pagingSource)?.querySelector(".load-more")?.after(
+          h("p", { className: "prose", role: "status", "data-pagination-status": "" }, message));
         detailPageRequests.set(field, request);
-        $(container)?.querySelector("[data-pagination-status]")?.remove();
-        button.disabled = true;
+        $(pagingSource)?.querySelector("[data-pagination-status]")?.remove();
+        document.querySelectorAll(pagingControls).forEach((control) => { control.disabled = true; });
         try {
           const data = await api(
             `/api/issues/${encodeURIComponent(request.key)}/${type}?before=${request.cursor}`,
@@ -1615,9 +2109,8 @@ function detailMore(type, label, gap) {
           const matchingGap = gap && page.gaps?.find((candidate) =>
             candidate.before === request.cursor && candidate.through === request.through);
           if (gap ? !matchingGap : page.next_before !== request.cursor) {
-            currentList?.append(h("p", { role: "status", "data-pagination-status": "" },
-              page.next_before ? "The list changed while loading. Use the earlier-page control to continue." :
-                "The list changed while loading. There is no earlier page for this list."));
+            announce(page.next_before ? "The list changed while loading. Use the earlier-page control to continue." :
+              "The list changed while loading. There is no earlier page for this list.");
             return;
           }
           page.items = [...new Map([...page.items, ...data.items].map((item) => [item.id, item])).values()]
@@ -1630,23 +2123,38 @@ function detailMore(type, label, gap) {
           } else {
             page.next_before = data.next_before;
           }
-          const focused = document.activeElement === currentList?.querySelector(".load-more") ||
+          const focused = document.activeElement === $(pagingSource)?.querySelector(".load-more") ||
             (ownsFocus && document.activeElement === document.body);
+          const compareFocus = comparisonFocusId();
           detailPageRequests.delete(field);
           const next = type === "events" ? issueHistory() : commentHistory();
           currentList?.replaceWith(next);
-          if (focused && next.isConnected) {
+          if (type === "events") {
+            $("#linked-submission [data-history-partial]")?.replaceWith(earlierSubmissionRecord());
+            const comparison = $("#submission-comparison");
+            if (comparison) comparison.replaceWith(submissionComparison(detail.issue));
+          }
+          if (inComparison && focused) {
+            ($("#submission-comparison-load") || $("#submission-comparison-select") ||
+              $("#submission-comparison-toggle"))?.focus({ preventScroll: true });
+          } else if (type === "events" && compareFocus) {
+            (document.getElementById(compareFocus) || $("#submission-comparison-toggle"))?.focus({ preventScroll: true });
+          } else if (focused && next.isConnected) {
             const focusTarget = next.querySelector(".load-more") || next;
             if (focusTarget === next) next.tabIndex = -1;
             focusTarget.focus({ preventScroll: true });
           }
         } catch (error) {
-          if (current()) handleError(error);
+          if (current()) {
+            if (error.unauthorized) handleError(error);
+            else announce(`Unable to load this page. ${error.message}`);
+          }
         } finally {
           if (detailPageRequests.get(field) === request) detailPageRequests.delete(field);
           if (current() && detailPageRequests.get(field)?.version !== request.version) {
-            const currentButton = $(container)?.querySelector(".load-more");
-            if (currentButton) currentButton.disabled = false;
+            document.querySelectorAll(pagingControls).forEach((control) => { control.disabled = false; });
+            if (ownsFocus && document.activeElement === document.body)
+              $(pagingSource)?.querySelector(".load-more")?.focus({ preventScroll: true });
           }
         }
       },
@@ -1838,10 +2346,11 @@ function issueEditForm(issue) {
   );
 }
 function issueAssignmentForm(issue) {
+  const inactive = inactiveAssignee(issue);
   const options = [
     h("option", { value: "", selected: !issue.assignee }, "Unassigned"),
     ...(snapshot?.agents || []).filter((agent) => agent.active || agent.id === issue.assignee).map((agent) =>
-      h("option", { value: agent.id, selected: agent.id === issue.assignee }, `${agent.name} (@${agent.id})`),
+      h("option", { value: agent.id, selected: agent.id === issue.assignee }, `${agent.name} (@${agent.id})${agent.active ? "" : " · inactive"}`),
     ),
   ];
   return h(
@@ -1853,6 +2362,10 @@ function issueAssignmentForm(issue) {
         const form = event.currentTarget;
         const assignee = formValue(form, "assignee") || null;
         const unchangedAssignee = assignee === issue.assignee;
+        if (unchangedAssignee && inactiveAssignee(issue)) {
+          setManagementStatus(form, inactiveAssignmentHint);
+          return;
+        }
         const requeue = unchangedAssignee && Boolean(issue.lease || issue.state === "in_review");
         if (unchangedAssignee && !requeue) {
           setManagementStatus(form, "Choose a different assignee to change the assignment.");
@@ -1874,7 +2387,7 @@ function issueAssignmentForm(issue) {
     },
     h("h4", {}, "Assignment"),
     managementField("Assignee", h("select", { name: "assignee", "aria-label": "Assignee" }, ...options)),
-    issue.lease || issue.state === "in_review"
+    inactive ? h("p", { className: "management-hint" }, inactiveAssignmentHint) : issue.lease || issue.state === "in_review"
       ? h("p", { className: "management-hint" }, "Keep the same assignee to return this issue to Ready after confirmation.")
       : null,
     h("p", { className: "management-status", "data-form-status": "", role: "status", "aria-live": "polite" }),
@@ -1882,10 +2395,12 @@ function issueAssignmentForm(issue) {
   );
 }
 function issueTransitionForm(issue) {
-  if (issue.lease) return h("p", { className: "muted prose" }, "The worker controls status while a lease exists. No lease credentials are available in this workspace.");
+  const inactive = inactiveAssignee(issue);
+  if (issue.lease) return h("p", { className: "muted prose" }, inactive ? inactiveAssignmentHint
+    : "The worker controls status while a lease exists. No lease credentials are available in this workspace.");
   const canClose = issue.review?.approved && issue.review.submission_id === issue.submission?.id;
   const choices = (issueTransitions[issue.state] || []).filter((state) =>
-    state !== "in_review" && (state !== "done" || canClose));
+    state !== "in_review" && (state !== "done" || (canClose && !inactive)) && (state !== "in_progress" || !inactive));
   if (!choices.length) return h("p", { className: "muted prose" }, "No state transitions are available.");
   return h(
     "form",
@@ -1894,9 +2409,14 @@ function issueTransitionForm(issue) {
       onSubmit: (event) => {
         event.preventDefault();
         const form = event.currentTarget;
+        const state = formValue(form, "state");
+        if (inactiveAssignee(issue) && ["in_progress", "done"].includes(state)) {
+          setManagementStatus(form, inactiveAssignmentHint);
+          return;
+        }
         submitManagementCommand(
           form,
-          { op: "issue_transition", key: issue.key, expected_revision: issue.revision, state: formValue(form, "state") },
+          { op: "issue_transition", key: issue.key, expected_revision: issue.revision, state },
           "Issue status updated.",
         );
       },
@@ -1911,17 +2431,20 @@ function issueTransitionForm(issue) {
   );
 }
 function issueReviewForm(issue) {
-  if (issue.state !== "in_review" || !issue.submission || issue.review) return null;
+  if (!writerAgent || !token || adminSession || issue.state !== "in_review" || !issue.submission || issue.review) return null;
+  if (detailSubmission && detailSubmission !== issue.submission.id) return null;
   if ([issue.submission.actor, issue.assignee].includes(writerAgent.id)) {
     return h("p", { className: "management-readonly" }, "This submission needs a reviewer other than its worker.");
   }
   return h(
     "form",
     {
+      "data-review-submission": issue.submission.id,
       className: "management-form management-panel",
       onSubmit: (event) => {
         event.preventDefault();
         const form = event.currentTarget;
+        if (form.querySelector('button[aria-disabled="true"]')) return;
         const approved = event.submitter?.value === "approve";
         submitManagementCommand(
           form,
@@ -2037,7 +2560,6 @@ function issueManagementContent(issue) {
     issueAssignmentForm(issue),
     issue.lease ? null : issueEditForm(issue),
     issueSubmissionForm(issue),
-    issueReviewForm(issue),
     issueRelationships(issue),
   );
 }
@@ -2155,23 +2677,46 @@ function createIssueFormSubmit(event) {
     if (filter && command.sprint !== filter && result.key) showOutsideSprintNotice(result.key);
   });
 }
-function renderDetail() {
+function renderDetail(readback = {}) {
   if (!detail) return;
   const i = detail.issue;
+  if (earlierSubmissionView()) {
+    $("#detail-key").textContent = `${i.project} / ${i.key}`;
+    showIssueDetail([
+      h("h2", { id: "detail-title" }, i.title),
+      earlierSubmissionSection(i),
+      issueHistory(),
+    ], readback);
+    return;
+  }
+  const handoff = issueHandoff(i, detail.blockers.length > 0, Date.now() + serverOffset);
   $("#detail-key").textContent = `${i.project} / ${i.key}`;
+  const evidence = i.submission ? detailSection("Submitted evidence", h("div", {},
+    submissionComparison(i), submissionRecord(i.submission), issueReviewForm(i))) : null;
+  if (evidence && detailSubmission === i.submission.id) evidence.id = "linked-submission";
+  const review = i.review && i.review.submission_id === i.submission?.id
+    ? detailSection("Independent review", recordedReview(i.review)) : null;
+  if (review) {
+    review.dataset.reviewDecision = i.review.submission_id;
+    if (i.state === "done") review.querySelector("h3").setAttribute("aria-describedby", "detail-state");
+  }
   const nodes = [
     h(
       "div",
       { className: "detail-badges" },
       kindBadge(i.kind),
-      stateBadge(i.state),
+      h("span", { id: "detail-state", "aria-label": `Current issue status: ${stateNames[i.state]}` }, stateBadge(i.state)),
       priority(i.priority),
     ),
     h("h2", { id: "detail-title" }, i.title),
+    ...(evidence?.id ? [evidence, review].filter(Boolean) : []),
+    handoffFields(handoff, {
+      id: "detail-handoff", className: "detail-properties handoff-properties",
+    }),
+    h("p", { id: "detail-handoff-note", className: "muted prose", role: "status", hidden: !handoff.hint }, handoff.hint),
     h(
       "dl",
       { className: "detail-properties" },
-      property("Assigned agent", agentName(i.assignee)),
       property("Parent", i.parent ? issueLink(i.parent) : "None"),
       property(
         "Sprint",
@@ -2226,30 +2771,13 @@ function renderDetail() {
               "div",
               { className: "relation" },
               h("span", {}, "Blocked by"),
-              issueLink(key),
+              issueLink(key, null, { onClick: () => openIssueRelation(key) }),
             ),
           ),
         ),
       ),
     );
-  if (detail.children.length)
-    nodes.push(
-      detailSection(
-        "Child issues",
-        h(
-          "div",
-          {},
-          detail.children.map((c) =>
-            h(
-              "div",
-              { className: "relation" },
-              stateBadge(c.state),
-              issueLink(c.key, `${c.key} · ${c.title}`),
-            ),
-          ),
-        ),
-      ),
-    );
+  if (detail.children.length) nodes.push(childIssuesSection(i, detail.children));
   if (detail.links.length)
     nodes.push(
       detailSection(
@@ -2273,7 +2801,9 @@ function renderDetail() {
               "div",
               { className: "relation" },
               h("span", {}, label),
-              issueLink(outgoing ? link.target : link.source),
+              issueLink(outgoing ? link.target : link.source, null, {
+                onClick: () => openIssueRelation(outgoing ? link.target : link.source),
+              }),
             );
           }),
         ),
@@ -2290,25 +2820,50 @@ function renderDetail() {
         ),
       ),
     );
-  if (i.submission) {
-    nodes.push(detailSection("Submitted evidence", h("div", {},
-      h("p", {className: "prose"}, `${i.submission.actor} · revision ${i.submission.revision}: ${i.submission.summary}`),
-      submittedEvidence(i.submission.evidence),
-      h("details", {}, h("summary", {}, "Submitted issue snapshot"), h("pre", {className: "metadata"}, JSON.stringify(i.submission.issue_snapshot, null, 2))))));
-  }
-  if (i.review) {
-    nodes.push(detailSection("Independent review", h("div", {},
-      h("p", {className: "prose"}, `${i.review.actor}: ${i.review.approved ? "Approved" : "Changes requested"}. ${i.review.note}`),
-      h("p", {className: "muted prose"}, "Review record only. Workboard does not verify external outcomes."))));
-  }
+  if (evidence && !evidence.id) nodes.push(...[evidence, review].filter(Boolean));
   nodes.push(detailSection("Comments & handoffs", commentsContent()));
   nodes.push(detailSection("Management", issueManagementContent(i)));
   nodes.push(detailSection("Issue history", issueHistory()));
+  showIssueDetail(nodes, readback);
+}
+function showIssueDetail(nodes, { reloadFocus, previousSubmission, preserveReading }) {
   const scroll = $("#issue-dialog").scrollTop;
+  const active = document.activeElement;
+  const acceptedForm = active?.closest("form[data-accepted-revision]") || $("#detail-content form[data-accepted-revision]");
+  const readback = acceptedForm && detail.issue.revision >= Number(acceptedForm.dataset.acceptedRevision);
+  const retiredAction = reloadFocus || (readback && acceptedForm.contains(active));
+  const reviewSubmission = reloadFocus ? previousSubmission :
+    acceptedForm?.dataset.reviewSubmission || (detail.issue.state === "done" ? detail.issue.submission?.id : null);
+  const reviewDecision = reviewSubmission ? nodes.find((node) => node.dataset.reviewDecision === reviewSubmission) : null;
+  // Only move focus when the read retires the active control. Keep a move
+  // the operator made while waiting, including a move into the comparison.
+  let resultFocus = null;
+  if (retiredAction) {
+    const archive = earlierSubmissionView() ? nodes.find((node) => node.id === "linked-submission") : null;
+    resultFocus = (reviewDecision || archive)?.querySelector("h3") ||
+      nodes.map((node) => node.querySelector("#detail-state")).find(Boolean) || nodes.find((node) => node.id === "detail-title");
+  }
+  const readingSection = (readback || preserveReading) && !resultFocus && active?.matches("a[href], summary")
+    ? active.closest(".detail-section") : null;
+  const resumedReading = readingSection && nodes.find((node) => node.matches(".detail-section") &&
+    node.querySelector("h3")?.textContent === readingSection.querySelector("h3")?.textContent);
+  const readingFocus = resumedReading && [...resumedReading.querySelectorAll("a[href], summary")].find((node) =>
+    node.tagName === active.tagName && node.textContent === active.textContent &&
+    node.getAttribute("href") === active.getAttribute("href"));
+  const childReadingFocus = !focusSubmission && childIssueReadingFocus(active, nodes);
+  const compareFocus = comparisonFocusId();
   const paging = document.activeElement?.matches(".load-more")
     ? document.activeElement.closest("#issue-events, #issue-comments")?.id : null;
   $("#detail-content").replaceChildren(...nodes);
   $("#issue-dialog").scrollTop = scroll;
+  if (focusSubmission) {
+    const heading = $("#linked-submission h3");
+    if (heading) {
+      heading.tabIndex = -1;
+      heading.focus();
+    }
+    focusSubmission = false;
+  }
   if (paging) {
     const list = document.getElementById(paging);
     if (list) {
@@ -2317,32 +2872,52 @@ function renderDetail() {
       focusTarget.focus({ preventScroll: true });
     }
   }
+  if (compareFocus) {
+    const target = document.getElementById(compareFocus) || $("#submission-comparison-toggle") || $("#linked-submission h3");
+    if (target?.matches("h3")) target.tabIndex = -1;
+    target?.focus({ preventScroll: true });
+  } else if (resultFocus) {
+    resultFocus.tabIndex = -1;
+    resultFocus.focus();
+  } else if (childReadingFocus) {
+    if (childReadingFocus.matches("h2, h3")) childReadingFocus.tabIndex = -1;
+    childReadingFocus.focus({ preventScroll: true });
+  } else if (readingFocus) {
+    readingFocus.focus({ preventScroll: true });
+  }
   updateLeases();
 }
 function focusedDetailEditor() {
   const active = document.activeElement;
   if (!active || !$("#detail-content").contains(active)) return false;
   const editor = active.closest("form, .management-panel > summary");
-  return Boolean(editor && editor.dataset.saving !== "readback");
+  return Boolean(editor && editor.dataset.saving !== "readback" && !editor.hasAttribute("data-accepted-revision"));
 }
 async function refreshDetail({ discardEdits = false } = {}) {
   const requested = detailKey;
   const version = detailVersion;
   const draft = detailDraft;
-  if (!requested) return;
+  if (!requested || detailReload?.version === version) return;
+  const reload = discardEdits ? { version, focus: document.activeElement } : null;
+  if (reload) detailReload = reload;
   const read = ++detailRead;
   const current = () => read === detailRead && version === detailVersion && requested === detailKey;
   try {
     const data = await api(`/api/issues/${encodeURIComponent(requested)}`);
     if (!current()) return;
-    const next = JSON.stringify(data);
-    const discard = discardEdits && draft === detailDraft;
+    const next = JSON.stringify([data, Boolean(inactiveAssignee(data.issue))]);
+    const movedIntoEditor = reload && document.activeElement !== reload.focus && focusedDetailEditor();
+    const discard = reload && draft === detailDraft && !movedIntoEditor;
     if (!discard && detailSignature === next) return;
-    if ($("#detail-content form[data-saving='true']") ||
+    const awaitingAcceptedRevision = [...$("#detail-content").querySelectorAll("form[data-accepted-revision]")]
+      .some((form) => data.issue.revision < Number(form.dataset.acceptedRevision));
+    if (awaitingAcceptedRevision || $("#detail-content form[data-saving='true']") ||
         (!discard && ($("#detail-content form[data-dirty]") || focusedDetailEditor()))) {
       $("#detail-stale").hidden = false;
       return;
     }
+    const reloadFocus = discard && document.activeElement === $("#reload-issue");
+    const previousSubmission = detail?.issue.review ? null : detail?.issue.submission?.id;
     $("#detail-stale").hidden = true;
     detailSignature = next;
     if (detail) {
@@ -2374,7 +2949,7 @@ async function refreshDetail({ discardEdits = false } = {}) {
       }
     }
     detail = data;
-    renderDetail();
+    renderDetail({ reloadFocus, previousSubmission, preserveReading: Boolean(reload) });
   } catch (error) {
     if (!current()) return;
     if (error.unauthorized) authPrompt(error.message);
@@ -2384,18 +2959,53 @@ async function refreshDetail({ discardEdits = false } = {}) {
         h("p", { className: "prose" }, error.message),
       );
     else handleError(error);
+  } finally {
+    if (detailReload === reload) detailReload = null;
   }
 }
 function canDismissDraft(dialog, message) {
   if (dialog.querySelector("form[data-saving='true']")) return false;
   return !dialog.querySelector("form[data-dirty]") || confirm(message);
 }
-function openIssue(key, {fromBoardCard = false} = {}) {
+function openLinkedIssue(linked) {
+  if (linked.attention && !snapshot.issues.some((issue) => issue.key === linked.key)) {
+    const notice = $("#error");
+    notice.textContent = "This issue is unavailable in the selected project.";
+    notice.hidden = false;
+    updateUrl();
+    return;
+  }
+  openIssue(linked.key, { submission: linked.submission });
+}
+function dismissDetailForNavigation(dialog) {
+  detailClosedByHistory = true;
+  detailKey = detailSubmission = detail = null;
+  detailVersion++;
+  dialog.close();
+}
+function openIssueRelation(key) {
+  const project = /^([A-Z]{1,16})-[1-9][0-9]*$/.exec(key)?.[1];
+  if (view !== "attention" || !project || project === selectedProject) {
+    openIssue(key);
+    return;
+  }
+  const dialog = $("#issue-dialog");
+  if (!canDismissDraft(dialog, "Discard unsaved edits and open the linked issue?")) return;
+  history.pushState({ attentionIssue: true }, "", workspaceUrl(key, null, project, ""));
+  attentionFilters = attentionFiltersFrom();
+  dismissDetailForNavigation(dialog);
+  pendingDetail = { key, submission: null, project, attention: true };
+  switchProject(project, { fromHistory: true });
+}
+function openIssue(key, { fromBoardCard = false, submission = null, push = false, fromHistoryRecord = false } = {}) {
   const dialog = $("#issue-dialog");
   if (dialog.open && !canDismissDraft(dialog, "Discard unsaved edits and open the linked issue?")) return;
   $("#detail-stale").hidden = true;
   $("#reload-issue").disabled = false;
   detailKey = key;
+  detailSubmission = submission;
+  detailHistoryEntry = push ? (fromHistoryRecord ? { submissionRoute: true } : { attentionIssue: true }) : history.state;
+  focusSubmission = Boolean(submission);
   issueActionNotice = "";
   detail = null;
   detailSignature = "";
@@ -2406,10 +3016,11 @@ function openIssue(key, {fromBoardCard = false} = {}) {
   );
   $("#issue-dialog").scrollTop = 0;
   if (!dialog.open) {
-    detailBoardOpener = fromBoardCard ? { key, project: selectedProject, auth: authVersion } : null;
+    detailOpener = fromBoardCard || push || history.state?.attentionIssue
+      ? { key, project: selectedProject, auth: authVersion, view } : null;
     dialog.showModal();
   }
-  updateUrl();
+  updateUrl({ push, detailEntry: detailHistoryEntry });
   refreshDetail();
 }
 function clearFilters({ writeUrl = true } = {}) {
@@ -2529,6 +3140,10 @@ $("#refresh").addEventListener("click", () => {
   else refresh();
 });
 function switchProject(project, { sprint = "", fromHistory = false } = {}) {
+  if (!fromHistory) {
+    pendingDetail = null;
+    attentionFilters = attentionFiltersFrom();
+  }
   selectProjectWithSprintDraft(project);
   signature = "";
   syncManagementAccess();
@@ -2553,21 +3168,42 @@ window.addEventListener("popstate", () => {
   const route = new URLSearchParams(location.search);
   const project = route.get("project") || "";
   const sprint = route.get("sprint") || "";
-  view = workspaceView(route);
+  const nextView = workspaceView(route);
   if (!snapshot) {
     // Keep unauthenticated navigation local until the user signs in again.
+    view = nextView;
     selectedProject = project;
+    attentionFilters = nextView === "attention" ? attentionFiltersFrom(route) : attentionFiltersFrom();
     setSprintFilter(sprint, { writeUrl: false });
-    pendingIssue = route.get("issue");
+    pendingDetail = linkedIssue(route);
     return;
   }
-  if (project !== selectedProject) {
+  const projectChanged = project !== selectedProject;
+  const linked = linkedIssue(route);
+  const linkedTraversal = view === "attention" || nextView === "attention" || detailSubmission ||
+    linked?.submission || history.state?.submissionRoute;
+  const detailChanged = linkedTraversal &&
+    (projectChanged || (linked?.key ?? null) !== detailKey || (linked?.submission ?? null) !== detailSubmission);
+  const dialog = $("#issue-dialog");
+  if (detailChanged && dialog.open) {
+    if (!canDismissDraft(dialog, "Discard unsaved changes to this issue?")) {
+      history.pushState(detailHistoryEntry, "", workspaceUrl(detailKey, detailSubmission));
+      return;
+    }
+    dismissDetailForNavigation(dialog);
+  }
+  view = nextView;
+  if (nextView === "attention") attentionFilters = attentionFiltersFrom(route);
+  else if (projectChanged) attentionFilters = attentionFiltersFrom();
+  pendingDetail = detailChanged && (projectChanged || !hasSelectedSnapshot()) ? linked : null;
+  if (projectChanged) {
     switchProject(project, { sprint, fromHistory: true });
   } else {
     setSprintFilter(sprint, { writeUrl: false });
     updateSelectors();
     render();
   }
+  if (detailChanged && linked && !pendingDetail) openLinkedIssue(linked);
 });
 ["search", "assignee", "kind"].forEach((id) =>
   $(`#${id}`).addEventListener(id === "search" ? "input" : "change", render),
@@ -2575,6 +3211,27 @@ window.addEventListener("popstate", () => {
 $("#sprint").addEventListener("change", (event) => {
   setSprintFilter(event.target.value);
   render();
+});
+function applyAttentionFilters() {
+  if (view !== "attention" || !hasSelectedSnapshot()) return;
+  updateUrl({ push: true });
+  renderAttention();
+}
+$("#attention-sprint").addEventListener("change", (event) => {
+  setSprintFilter(event.target.value, { writeUrl: false });
+  applyAttentionFilters();
+});
+for (const name of ["reason", "owner", "sort"]) {
+  $(`#attention-${name}`).addEventListener("change", (event) => {
+    attentionFilters = { ...attentionFilters, [name]: event.target.value };
+    applyAttentionFilters();
+  });
+}
+$("#attention-reset").addEventListener("click", () => {
+  attentionFilters = attentionFiltersFrom();
+  setSprintFilter("", { writeUrl: false });
+  applyAttentionFilters();
+  $("#attention-sprint").focus();
 });
 $("#open-only").addEventListener("change", render);
 $("#clear-filters").addEventListener("click", () => {
@@ -2615,7 +3272,7 @@ $("#detail-content").addEventListener("focusout", () => {
   });
 });
 $("#reload-issue").addEventListener("click", () => {
-  if ($("#detail-content form[data-saving]")) return;
+  if (detailReload?.version === detailVersion || $("#detail-content form[data-saving]")) return;
   if ($("#detail-content form[data-dirty]") && !confirm("Discard unsaved edits and reload this issue?")) return;
   issueActionNotice = "";
   refreshDetail({ discardEdits: true });
@@ -2629,19 +3286,32 @@ issueDialog.addEventListener("click", (event) => {
     issueDialog.close();
 });
 issueDialog.addEventListener("close", () => {
+  const movedByHistory = detailClosedByHistory;
+  detailClosedByHistory = false;
   if (issueDialog.open) return;
-  const opener = detailBoardOpener;
-  detailBoardOpener = null;
+  const opener = detailOpener;
+  detailOpener = null;
+  const backToAttention = view === "attention" && history.state?.attentionIssue && detailKey && hasSelectedSnapshot();
   detailKey = null;
+  detailSubmission = null;
   detail = null;
   detailVersion++;
-  updateUrl();
+  if (!movedByHistory) {
+    if (backToAttention) history.back();
+    else updateUrl();
+  }
 
   // Native dialog focus restoration succeeds when the original node survives.
   // A live board render can detach it; recover only if focus was otherwise lost.
   const focused = document.activeElement;
-  if (!opener || opener.project !== selectedProject || opener.auth !== authVersion ||
-      view !== "board" || (focused && focused !== document.body && !issueDialog.contains(focused))) return;
+  if (!opener || opener.project !== selectedProject || opener.auth !== authVersion || opener.view !== view ||
+      (focused && focused !== document.body && !issueDialog.contains(focused))) return;
+  if (view === "attention") {
+    const link = [...$("#content").querySelectorAll("[data-attention-issue]")]
+      .find((candidate) => candidate.dataset.attentionIssue === opener.key);
+    (link || $('[data-view="attention"]'))?.focus();
+    return;
+  }
   const board = $("#content .board");
   const card = [...(board?.querySelectorAll(".issue-card") ?? [])]
     .find((candidate) => candidate.dataset.focus === opener.key && candidate.getClientRects().length);

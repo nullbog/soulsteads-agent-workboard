@@ -48,7 +48,7 @@ def validate_review_history(binary, chromium=None, asset=None):
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(executable_path=chromium)
 
-            def open_issue(context, origin, role):
+            def open_issue(context, origin, role, submission_id=None, key=issue_key):
                 page = context.new_page()
                 page.set_default_timeout(5000)
                 if asset:
@@ -57,7 +57,10 @@ def validate_review_history(binary, chromium=None, asset=None):
                         assert original.ok
                         route.fulfill(response=original, body=asset)
                     page.route("**/app.js", replace_asset)
-                page.goto(origin + f"/?project=QA&issue={issue_key}")
+                route = f"/?project=QA&issue={key}"
+                if submission_id:
+                    route += f"&submission={submission_id}"
+                page.goto(origin + route)
                 page.get_by_label("Workboard key", exact=True).fill(keys[role])
                 page.get_by_role("button", name="Connect to workboard").click()
                 issue = page.locator("#issue-dialog")
@@ -73,7 +76,7 @@ def validate_review_history(binary, chromium=None, asset=None):
 
             def change_state(issue, state):
                 issue.get_by_label("Move to", exact=True).select_option(state)
-                issue.get_by_role("button", name="Update status").click()
+                issue.get_by_role("button", name="Update status").press("Enter")
                 expect(issue.get_by_text("Issue status updated.")).to_be_visible()
 
             def past_history(issue):
@@ -90,22 +93,93 @@ def validate_review_history(binary, chromium=None, asset=None):
             with server() as origin, browser.new_context(viewport={"width": 390, "height": 844}) as worker,                     browser.new_context(viewport={"width": 1280, "height": 900}) as reviewer:
                 worker_issue = open_issue(worker, origin, "worker")
                 submit(worker_issue, "Initial count", "fixture:pantry-sheet")
-                reviewer_issue = open_issue(reviewer, origin, "reviewer")
-                reviewer_issue.get_by_label("Review note").fill("Count the <loading bay> as well.")
-                reviewer_issue.get_by_role("button", name="Request changes", exact=True).click()
+                first = cli("worker", "issue_get", key=issue_key)["issue"]["submission"]
+                reviewer_issue = open_issue(reviewer, origin, "reviewer", first["id"])
+                review_note = "Count the <loading bay> as well."
+                note = reviewer_issue.get_by_label("Review note")
+                note.fill(review_note)
+                received = []
+
+                def lose_first_review_receipt(route):
+                    received.append(route.fetch().status)
+                    route.abort()
+
+                reviewer_issue.page.route("**/api/commands", lose_first_review_receipt)
+                reviewer_issue.get_by_role("button", name="Request changes", exact=True).press("Enter")
+                expect(reviewer_issue.get_by_text("The result is unknown", exact=False)).to_be_visible()
+                reload_issue = reviewer_issue.page.get_by_role("button", name="Reload issue", exact=True)
+                expect(reload_issue).to_be_visible()
+                reviewer_issue.page.once("dialog", lambda prompt: prompt.dismiss())
+                reload_issue.press("Enter")
+                expect(note).to_have_value(review_note)
+                expect(reload_issue).to_be_focused()
+                reviewer_issue.page.once("dialog", lambda prompt: prompt.accept())
+                reload_issue.press("Enter")
                 expect(reviewer_issue.get_by_role("heading", name="Independent review")).to_be_visible()
-                worker_issue = open_issue(worker, origin, "worker")
+                expect(reviewer_issue.get_by_role("heading", name="Independent review")).to_be_focused()
+                assert received == [200]
+                issued = cli("worker", "issue_get", key=issue_key)["issue"]
+                assert issued["review"]["submission_id"] == first["id"] and issued["review"]["note"] == review_note
+                worker_issue = open_issue(worker, origin, "worker", first["id"])
                 expect(worker_issue.get_by_role("heading", name="Independent review")).to_be_visible()
                 change_state(worker_issue, "in_progress")
+                expect(worker_issue.get_by_role("heading", name="Earlier submission", exact=True)).to_be_focused()
+                expect(worker_issue.get_by_text("Current issue status: In progress.", exact=True)).to_be_visible()
+                assert first["id"] in worker_issue.page.url
+                worker_issue.get_by_role("button", name="View current issue").click()
                 expect(worker_issue.get_by_role("heading", name="Independent review")).to_have_count(0)
                 expect(worker_issue.get_by_role("heading", name="Submitted evidence")).to_have_count(0)
                 past_history(worker_issue)
                 submit(worker_issue, "Updated count", "fixture:loading-bay")
-                reviewer_issue = open_issue(reviewer, origin, "reviewer")
-                reviewer_issue.get_by_label("Review note").fill("Approved the updated inventory.")
-                reviewer_issue.get_by_role("button", name="Approve", exact=True).click()
+                current_issue = cli("worker", "issue_get", key=issue_key)["issue"]
+                current = current_issue["submission"]
+                reviewer_issue = open_issue(reviewer, origin, "reviewer", current["id"])
+                comparison = reviewer_issue.locator("#submission-comparison")
+                expect(reviewer_issue.locator("#linked-submission")).to_contain_text(current["id"])
+                comparison.get_by_text("Compare submissions", exact=True).press("Enter")
+                expect(comparison.get_by_label("Earlier submission")).to_have_value(first["id"])
+                earlier = comparison.locator('[data-comparison-side="earlier"]')
+                latest = comparison.locator('[data-comparison-side="current"]')
+                expect(earlier.get_by_text(first["id"], exact=True)).to_be_visible()
+                expect(earlier.get_by_text("fixture:pantry-sheet", exact=True)).to_be_visible()
+                expect(earlier.get_by_text("Count the <loading bay> as well.", exact=False)).to_be_visible()
+                expect(latest.get_by_text(current["id"], exact=True)).to_be_visible()
+                expect(latest.get_by_text("fixture:loading-bay", exact=True)).to_be_visible()
+                expect(latest.get_by_text("No independent review was recorded for this submission.")).to_be_visible()
+                assert cli("worker", "issue_get", key=issue_key)["issue"] == current_issue
+                approved_note = "Approved the updated inventory."
+                reviewer_issue.get_by_label("Review note").fill(approved_note)
+                attempts = []
+
+                def interrupt_review(route):
+                    response = route.fetch()
+                    attempts.append(response.status)
+                    if len(attempts) == 1:
+                        route.abort()
+                    else:
+                        route.fulfill(response=response)
+
+                reviewer_issue.page.route("**/api/commands", interrupt_review)
+                approval = reviewer_issue.get_by_role("button", name="Approve", exact=True)
+                approval.press("Enter")
+                expect(reviewer_issue.get_by_text("The result is unknown", exact=False)).to_be_visible()
+                expect(approval).to_be_focused()
+                expect(reviewer_issue.get_by_label("Review note")).to_have_value(approved_note)
+                assert cli("worker", "issue_get", key=issue_key)["issue"]["review"]["submission_id"] == current["id"]
+                reviewer_issue.page.keyboard.press("Enter")
                 expect(reviewer_issue.get_by_role("heading", name="Independent review")).to_be_visible()
+                expect(reviewer_issue.get_by_role("heading", name="Independent review")).to_be_focused()
+                expect(latest.get_by_text(approved_note, exact=False)).to_be_visible()
+                expect(earlier.get_by_text("Count the <loading bay> as well.", exact=False)).to_be_visible()
+                reviewer_issue.page.unroute("**/api/commands", interrupt_review)
+                assert attempts == [200, 200]
+                events = cli("worker", "events", key=issue_key, limit=100)
+                assert sum(event["action"] == "review_recorded"
+                           and event["data"]["review"]["submission_id"] == current["id"] for event in events) == 1
                 change_state(reviewer_issue, "done")
+                decision = reviewer_issue.get_by_role("heading", name="Independent review")
+                expect(decision).to_be_focused()
+                expect(decision).to_have_accessible_description("Current issue status: Done")
 
             with server() as origin, browser.new_context() as worker:
                 worker_issue = open_issue(worker, origin, "worker")
@@ -118,4 +192,29 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(latest_review.get_by_text("Approved the updated inventory.", exact=True)).to_be_visible()
                 final = cli("worker", "issue_get", key=issue_key)["issue"]
                 assert final["state"] == "done" and final["review"]["approved"]
+
+                artifact_issue = cli("reviewer", "issue_create", project="QA", kind="task",
+                                     title="Check the manifest identity", assignee="worker")
+                artifact_key = artifact_issue["key"]
+                for state in ("ready", "in_progress"):
+                    artifact_issue = cli("worker", "issue_transition", key=artifact_key,
+                                         expected_revision=artifact_issue["revision"], state=state)
+                files = [{"path": "inventory.csv", "sha256": "a" * 64},
+                         {"path": "locations.txt", "sha256": "b" * 64}]
+
+                def submit_manifest(issue, entries):
+                    return cli("worker", "issue_submit", key=artifact_key, expected_revision=issue["revision"],
+                               summary="Inventory manifest", evidence=[{"reference": "fixture:count", "summary": "Count"}],
+                               artifact={"version": 1, "files": entries})
+
+                first_manifest = submit_manifest(artifact_issue, files)
+                ready = cli("worker", "issue_transition", key=artifact_key,
+                            expected_revision=first_manifest["revision"], state="in_progress")
+                reversed_manifest = submit_manifest(ready, list(reversed(files)))
+                artifact_view = open_issue(worker, origin, "worker", reversed_manifest["submission"]["id"], artifact_key)
+                artifact_view.get_by_text("Compare submissions", exact=True).press("Enter")
+                identity = artifact_view.locator(".comparison-row").filter(has_text="Worker-reported artifact identity")
+                expect(identity.locator('[data-comparison-side="earlier"]')).to_contain_text("inventory.csv")
+                expect(identity.locator('[data-comparison-side="current"]')).to_contain_text("inventory.csv")
+                expect(identity.get_by_text("Changed", exact=True)).to_have_count(0)
             browser.close()

@@ -29,6 +29,9 @@
         <button class="nav-item selected" data-view="board" aria-current="page">
           <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5H19Q21 3.5 21 5.5V18.5Q21 20.5 19 20.5H5Q3 20.5 3 18.5V5.5Q3 3.5 5 3.5ZM7.5 8V14M12 8V16.5M16.5 8V11"/></svg></span> Issue board
         </button>
+        <button class="nav-item" data-view="attention">
+          <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 2.5 20h19L12 3Zm0 6v4m0 3v.1"/></svg></span> Needs attention
+        </button>
         <button class="nav-item" data-view="agents">
           <span aria-hidden="true"><svg aria-hidden="true" focusable="false" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16 7A4 4 0 1 1 8 7A4 4 0 1 1 16 7M4 21V19Q4 14 12 14T20 19V21"/></svg></span> Agents
           <span id="nav-agent-count" class="nav-count">0</span>
@@ -133,6 +136,24 @@
             </span>
           </div>
         </div>
+        <div id="attention-filters" role="group" aria-label="Filter needs attention" hidden>
+          <label class="management-field">Sprint
+            <select id="attention-sprint"><option value="">All sprints</option></select>
+          </label>
+          <label class="management-field">Reason
+            <select id="attention-reason"><option value="">All reasons</option></select>
+          </label>
+          <label class="management-field">Accountable owner
+            <select id="attention-owner"><option value="">All owners</option></select>
+          </label>
+          <label class="management-field">Sort by
+            <select id="attention-sort">
+              <option value="priority">Highest priority</option>
+              <option value="oldest">Oldest update</option>
+              <option value="newest">Newest update</option>
+            </select>
+          </label>
+        </div>
         <p id="issue-create-notice" class="management-status" role="status" hidden></p>
         <section id="planning-tools" aria-label="Planning tools" hidden>
           <p id="planning-status" class="management-status" role="status"></p>
@@ -162,6 +183,10 @@
             <option value="">Jump to status</option>
           </select>
           <span id="section-note">Grouped by status</span>
+          <div id="attention-results" hidden>
+            <p id="attention-count" role="status"></p>
+            <button id="attention-reset" class="text-button" type="button" hidden>Reset view</button>
+          </div>
         </div>
         <section id="content" aria-label="Workspace content" aria-busy="true">
           <div class="empty-state">

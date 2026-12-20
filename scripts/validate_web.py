@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 
 from playwright.sync_api import sync_playwright, expect
+from validate_child_evidence import validate_child_evidence
 from validate_review_history import validate_review_history
 from validate_relationship_labels import validate_relationship_labels
 from validate_pasted_text import validate_pasted_text
@@ -552,6 +553,8 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         page.once("dialog", lambda prompt: prompt.accept())
         issue.get_by_role("button", name="Reload issue").click()
         expect(issue.locator(".prose").get_by_text("Updated by a second actor", exact=True)).to_be_visible()
+        expect(issue.locator("#detail-state")).to_be_focused()
+        expect(page.locator("#error")).not_to_be_visible()
         issue.get_by_text("Edit issue", exact=True).click()
         issue.get_by_label("Title", exact=True).fill("Edited browser fixture")
         issue.get_by_role("button", name="Save changes").click()
@@ -649,6 +652,54 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         context.close()
+
+
+def validate_historical_review(browser, origin, agent_key, cli):
+    issue = cli({"op": "issue_create", "project": "LAB", "kind": "task",
+                 "title": "Compare exact submission decisions", "assignee": "atlas"})
+    key = issue["key"]
+    for state in ("ready", "in_progress"):
+        issue = cli({"op": "issue_transition", "key": key,
+                     "expected_revision": issue["revision"], "state": state})
+
+    def submit(revision, digest):
+        return cli({"op": "issue_submit", "key": key, "expected_revision": revision,
+                    "summary": "Fixture submission",
+                    "evidence": [{"reference": "fixture:digest", "summary": "Recorded digest"}],
+                    "artifact": {"version": 1, "files": [{"path": "report.txt", "sha256": digest}]}}, "atlas")
+
+    def review(submitted, approved, note):
+        return cli({"op": "issue_review", "key": key,
+                    "expected_revision": submitted["revision"], "submission_id": submitted["submission"]["id"],
+                    "approved": approved, "note": note})
+
+    original = submit(issue["revision"], "a" * 64)
+    rejected = review(original, False, "Original digest failed")
+    reopened = cli({"op": "issue_update", "key": key, "expected_revision": rejected["revision"],
+                    "acceptance_criteria": ["Recheck the digest"]})
+    replacement = submit(reopened["revision"], "b" * 64)
+    approved = review(replacement, True, "Replacement digest passed")
+    with browser.new_context() as context:
+        page = context.new_page()
+        page.goto(origin + f"/?project=LAB&view=attention&issue={key}&submission={original['submission']['id']}")
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        dialog = page.locator("#issue-dialog")
+        earlier = dialog.locator("#linked-submission")
+        expect(earlier.get_by_role("heading", name="Earlier submission")).to_be_visible()
+        expect(earlier.get_by_text("a" * 64, exact=True)).to_be_visible()
+        expect(earlier.get_by_role("heading", name=f"Independent review of submission revision {original['revision']}")).to_be_visible()
+        expect(earlier).to_contain_text("Changes requested. Original digest failed")
+        expect(dialog).not_to_contain_text("Replacement digest passed")
+        expect(dialog.locator("form")).to_have_count(0)
+        earlier.get_by_role("button", name="View current submission").click()
+        expect(dialog.get_by_text("b" * 64, exact=True)).to_be_visible()
+        expect(dialog).to_contain_text("Approved. Replacement digest passed")
+        expect(dialog.locator("option[value=done]")).to_have_count(1)
+        page.go_back()
+        expect(earlier.get_by_role("heading", name="Earlier submission")).to_be_visible()
+        expect(dialog.locator("form")).to_have_count(0)
+    assert cli({"op": "issue_get", "key": key})["issue"] == approved
 
 
 def validate_management_readback(browser, origin, agent_key, cli):
@@ -1389,13 +1440,17 @@ def validate(binary, screenshots, chromium):
                 board_nav = page.get_by_role("button", name="Issue board", exact=False)
                 board_nav.focus()
                 page.keyboard.press("Tab")
-                assert page.evaluate("document.activeElement === document.querySelector('[data-view=agents]')")
+                expect(page.get_by_role("button", name="Needs attention", exact=True)).to_be_focused()
                 focus = page.evaluate("""() => {
                     const style = getComputedStyle(document.activeElement);
                     return { color: style.outlineColor, width: style.outlineWidth, offset: style.outlineOffset };
                 }""")
                 assert focus["width"] == "3px" and focus["offset"] == "3px", focus
                 assert contrast_ratio(focus["color"], chrome_background) >= 3, focus
+                page.keyboard.press("Enter")
+                expect(page.get_by_role("heading", name="Needs attention", exact=True)).to_be_visible()
+                page.keyboard.press("Tab")
+                assert page.evaluate("document.activeElement === document.querySelector('[data-view=agents]')")
                 page.keyboard.press("Enter")
                 expect(page.get_by_role("heading", name="Agents", exact=True)).to_be_visible()
                 board_nav.focus()
@@ -1594,6 +1649,7 @@ def validate(binary, screenshots, chromium):
                 validate_missing_project_recovery(browser, origin, management_key["api_key"])
                 validate_draft_dismissal(browser, origin, management_key["api_key"], bug["key"], ready["key"])
                 validate_issue_management(browser, origin, management_key["api_key"], worker_key["api_key"], ready["key"], cli)
+                validate_historical_review(browser, origin, management_key["api_key"], cli)
                 validate_literal_labels(browser, origin, management_key["api_key"], cli)
                 validate_max_length_labels(browser, origin, management_key["api_key"], cli)
                 validate_multiline_criteria(browser, origin, management_key["api_key"], cli)
@@ -1606,8 +1662,10 @@ def validate(binary, screenshots, chromium):
                 validate_live_create_sprint_choices(browser, origin, management_key["api_key"], cli)
                 validate_agent_open_workload(browser, origin, management_key["api_key"], cli)
                 validate_viewer_is_read_only(browser, origin, viewer_key)
+                validate_child_evidence(browser, origin, management_key["api_key"], viewer_key, cli)
                 validate_first_issue_onboarding(browser, origin, management_key["api_key"], viewer_key, cli)
                 validate_review_card_outcomes(browser, origin, management_key["api_key"], cli)
+                validate_attention_filters(browser, origin, management_key["api_key"], viewer_key, cli)
                 validate_unrelated_multiline_title_edit(browser, origin, management_key["api_key"], cli)
                 browser.close()
             print("PASS: Chromium desktop and mobile Workboard; project and sprint planning, issue creation and editing, stale revision rejection and live drafts, relationships, assignment, comments, worker submission and independent review, board and activity access, keyboard, layout, and sign-out")
@@ -1618,6 +1676,72 @@ def validate(binary, screenshots, chromium):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+
+
+def validate_attention_filters(browser, origin, agent_key, viewer_key, cli):
+    project = "TRIAGE"
+    cli({"op": "project_create", "key": project, "name": "Attention fixture"})
+    sprint = cli({"op": "sprint_create", "project": project, "name": "This sprint"})
+    outside = cli({"op": "issue_create", "project": project, "kind": "task",
+                   "assignee": "atlas", "title": "Outside sprint", "priority": "high"})
+    inside = cli({"op": "issue_create", "project": project, "kind": "task",
+                  "assignee": "coordinator", "title": "Inside sprint", "sprint": sprint["id"]})
+    for issue in (outside, inside):
+        for state in ("ready", "in_progress"):
+            issue = cli({"op": "issue_transition", "key": issue["key"], "state": state,
+                         "expected_revision": issue["revision"]})
+
+    url = f"{origin}/?project={project}&view=attention&sprint={sprint['id']}"
+    with browser.new_context(viewport={"width": 320, "height": 844}) as context:
+        page = context.new_page()
+        page.goto(url)
+        page.get_by_label("Workboard key", exact=True).fill(agent_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        filters = page.get_by_role("group", name="Filter needs attention")
+        count = page.locator("#attention-count")
+        rows = page.locator(".attention-row h3")
+        expect(count).to_have_text("1 of 2 project handoffs")
+        expect(rows).to_have_text(["Inside sprint"])
+        filters.get_by_label("Accountable owner").select_option("other")
+        expect(count).to_have_text("0 of 2 project handoffs")
+        expect(page.get_by_role("heading", name="No handoffs match these filters")).to_be_visible()
+        page.go_back()
+        expect(count).to_have_text("1 of 2 project handoffs")
+        expect(filters.get_by_label("Accountable owner")).to_have_value("")
+        filters.get_by_label("Accountable owner").select_option("mine")
+        bookmark = page.url
+        assert "owner=mine" in bookmark and "coordinator" not in bookmark
+        page.reload()
+        expect(rows).to_have_text(["Inside sprint"])
+        expect(filters.get_by_label("Accountable owner")).to_have_value("mine")
+        page.locator(".attention-row a").click()
+        dialog = page.locator("#issue-dialog")
+        expect(dialog.get_by_role("heading", name="Inside sprint")).to_be_visible()
+        page.go_back()
+        expect(dialog).not_to_be_visible()
+        page.locator("#project").select_option("AG")
+        expect(page.locator("#breadcrumb")).to_have_text("Agent platform")
+        page.go_forward()
+        expect(dialog.get_by_role("heading", name="Inside sprint")).to_be_visible()
+        expect(filters.get_by_label("Accountable owner")).to_have_value("mine")
+        page.goto(bookmark)
+        expect(rows).to_have_text(["Inside sprint"])
+        page.get_by_role("button", name="Reset view").press("Enter")
+        expect(count).to_have_text("2 of 2 project handoffs")
+        expect(rows).to_have_text(["Outside sprint", "Inside sprint"])
+        expect(filters.get_by_label("Sprint")).to_be_focused()
+        assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+
+    with browser.new_context() as context:
+        page = context.new_page()
+        page.goto(bookmark)
+        page.get_by_label("Workboard key", exact=True).fill(viewer_key)
+        page.get_by_role("button", name="Connect to workboard").click()
+        expect(page.get_by_role("heading", name="This filter needs an active agent key")).to_be_visible()
+        expect(page.locator("#attention-count")).to_have_text("0 of 2 project handoffs")
+        page.get_by_role("button", name="Reset view").click()
+        expect(page.locator(".attention-row h3")).to_have_text(["Outside sprint", "Inside sprint"])
+    assert cli({"op": "issue_get", "key": inside["key"]})["issue"]["revision"] == inside["revision"] + 2
 
 
 def validate_first_issue_onboarding(browser, origin, agent_key, viewer_key, cli):

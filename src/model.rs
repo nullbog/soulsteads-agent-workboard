@@ -121,6 +121,30 @@ pub struct Evidence {
     pub reference: String,
     pub summary: String,
 }
+/// Identity claimed by the worker for the files submitted on this exact revision.
+/// Workboard records these values without accessing project files.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubmissionArtifact {
+    #[schemars(range(min = 1, max = 1))]
+    pub version: u8,
+    #[schemars(length(min = 1, max = 32))]
+    pub files: Vec<SubmissionArtifactFile>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SubmissionArtifactFile {
+    /// Unique project-relative path, with forward slashes and no traversal.
+    #[schemars(length(min = 1, max = 240))]
+    pub path: String,
+    #[schemars(length(min = 64, max = 64), regex(pattern = "^[a-f0-9]{64}$"))]
+    pub sha256: String,
+}
+fn present_artifact<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SubmissionArtifact>, D::Error> {
+    SubmissionArtifact::deserialize(deserializer).map(Some)
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Submission {
     pub id: String,
@@ -129,6 +153,8 @@ pub struct Submission {
     pub revision: i64,
     pub summary: String,
     pub evidence: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<SubmissionArtifact>,
     pub issue_snapshot: Value,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -344,6 +370,13 @@ pub enum Command {
         lease_token: Option<String>,
         summary: String,
         evidence: Vec<Evidence>,
+        #[serde(
+            default,
+            deserialize_with = "present_artifact",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "SubmissionArtifact")]
+        artifact: Option<SubmissionArtifact>,
     },
     IssueReview {
         key: String,
