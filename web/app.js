@@ -2409,6 +2409,9 @@ function issueTransitionForm(issue) {
       onSubmit: (event) => {
         event.preventDefault();
         const form = event.currentTarget;
+        // Keyboard submission still fires on the focusable, aria-disabled
+        // action while an unrelated draft delays readback.
+        if (form.querySelector('button[aria-disabled="true"]')) return;
         const state = formValue(form, "state");
         if (inactiveAssignee(issue) && ["in_progress", "done"].includes(state)) {
           setManagementStatus(form, inactiveAssignmentHint);
@@ -2693,7 +2696,10 @@ function renderDetail(readback = {}) {
   $("#detail-key").textContent = `${i.project} / ${i.key}`;
   const evidence = i.submission ? detailSection("Submitted evidence", h("div", {},
     submissionComparison(i), submissionRecord(i.submission), issueReviewForm(i))) : null;
-  if (evidence && detailSubmission === i.submission.id) evidence.id = "linked-submission";
+  if (evidence && detailSubmission === i.submission.id) {
+    evidence.id = "linked-submission";
+    evidence.dataset.currentSubmission = detailSubmission;
+  }
   const review = i.review && i.review.submission_id === i.submission?.id
     ? detailSection("Independent review", recordedReview(i.review)) : null;
   if (review) {
@@ -2850,6 +2856,11 @@ function showIssueDetail(nodes, { reloadFocus, previousSubmission, preserveReadi
   const readingFocus = resumedReading && [...resumedReading.querySelectorAll("a[href], summary")].find((node) =>
     node.tagName === active.tagName && node.textContent === active.textContent &&
     node.getAttribute("href") === active.getAttribute("href"));
+  // A refresh may retire the exact submission currently open in this
+  // deep link, without any local write or manual reload.
+  const archivedReadingFocus = !resultFocus && earlierSubmissionView() &&
+    active?.matches("a[href], summary") && active.closest("#linked-submission[data-current-submission]")?.dataset.currentSubmission === detailSubmission
+    ? nodes.find((node) => node.id === "linked-submission")?.querySelector("h3") : null;
   const childReadingFocus = !focusSubmission && childIssueReadingFocus(active, nodes);
   const compareFocus = comparisonFocusId();
   const paging = document.activeElement?.matches(".load-more")
@@ -2884,6 +2895,9 @@ function showIssueDetail(nodes, { reloadFocus, previousSubmission, preserveReadi
     childReadingFocus.focus({ preventScroll: true });
   } else if (readingFocus) {
     readingFocus.focus({ preventScroll: true });
+  } else if (archivedReadingFocus) {
+    archivedReadingFocus.tabIndex = -1;
+    archivedReadingFocus.focus();
   }
   updateLeases();
 }

@@ -86,13 +86,13 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(first_review.get_by_text("Count the <loading bay> as well.", exact=True)).to_be_visible()
                 first_submission = history.locator("details").filter(has_text="Initial count")
                 first_submission.locator("summary").click()
-                expect(first_submission.get_by_text("fixture:pantry-sheet", exact=True)).to_be_visible()
+                expect(first_submission.get_by_text("https://example.invalid/pantry-sheet", exact=True)).to_be_visible()
                 expect(first_submission.get_by_text("Evidence for Initial count", exact=True)).to_be_visible()
                 assert set(first_submission.locator("p").all_inner_texts()) & set(first_review.locator("p").all_inner_texts())
 
             with server() as origin, browser.new_context(viewport={"width": 390, "height": 844}) as worker,                     browser.new_context(viewport={"width": 1280, "height": 900}) as reviewer:
                 worker_issue = open_issue(worker, origin, "worker")
-                submit(worker_issue, "Initial count", "fixture:pantry-sheet")
+                submit(worker_issue, "Initial count", "https://example.invalid/pantry-sheet")
                 first = cli("worker", "issue_get", key=issue_key)["issue"]["submission"]
                 reviewer_issue = open_issue(reviewer, origin, "reviewer", first["id"])
                 review_note = "Count the <loading bay> as well."
@@ -122,7 +122,45 @@ def validate_review_history(binary, chromium=None, asset=None):
                 assert issued["review"]["submission_id"] == first["id"] and issued["review"]["note"] == review_note
                 worker_issue = open_issue(worker, origin, "worker", first["id"])
                 expect(worker_issue.get_by_role("heading", name="Independent review")).to_be_visible()
-                change_state(worker_issue, "in_progress")
+                # Keep one observer on a linked artifact while a separate
+                # browser writes a status change with another unsaved form.
+                observer_issue = open_issue(reviewer, origin, "reviewer", first["id"])
+                artifact_link = observer_issue.get_by_role("link", name="Open artifact:", exact=False)
+                artifact_link.focus()
+                expect(artifact_link).to_be_focused()
+
+                comment = worker_issue.get_by_label("Comment", exact=True)
+                comment.fill("Unsaved draft")
+                status = worker_issue.get_by_role("button", name="Update status")
+                worker_issue.get_by_label("Move to", exact=True).select_option("in_progress")
+                transitions = []
+
+                def record_transition(route):
+                    transitions.append(route.request.method)
+                    if len(transitions) == 1:
+                        route.abort()
+                    else:
+                        route.continue_()
+
+                worker_issue.page.route("**/api/commands", record_transition)
+                status.press("Enter")
+                expect(worker_issue.get_by_text("The result is unknown", exact=False)).to_be_visible()
+                expect(status).not_to_have_attribute("aria-disabled", "true")
+                expect(status).to_be_focused()
+                worker_issue.page.keyboard.press("Enter")
+                expect(status).to_have_attribute("aria-disabled", "true")
+                expect(worker_issue.get_by_text("Issue status updated.")).to_be_visible()
+                # Enter must no longer submit the accepted, stale revision.
+                worker_issue.page.keyboard.press("Enter")
+                # The separate browser observes the committed update over the live
+                # event stream, without navigating or submitting a local command.
+                expect(observer_issue.get_by_role("heading", name="Earlier submission", exact=True)).to_be_focused()
+                assert transitions == ["POST", "POST"], transitions
+                expect(comment).to_have_value("Unsaved draft")
+                expect(worker_issue.get_by_text("Issue status updated.")).to_be_visible()
+                worker_issue.page.unroute("**/api/commands", record_transition)
+                worker_issue.page.once("dialog", lambda prompt: prompt.accept())
+                worker_issue.page.get_by_role("button", name="Reload issue", exact=True).press("Enter")
                 expect(worker_issue.get_by_role("heading", name="Earlier submission", exact=True)).to_be_focused()
                 expect(worker_issue.get_by_text("Current issue status: In progress.", exact=True)).to_be_visible()
                 assert first["id"] in worker_issue.page.url
@@ -141,7 +179,7 @@ def validate_review_history(binary, chromium=None, asset=None):
                 earlier = comparison.locator('[data-comparison-side="earlier"]')
                 latest = comparison.locator('[data-comparison-side="current"]')
                 expect(earlier.get_by_text(first["id"], exact=True)).to_be_visible()
-                expect(earlier.get_by_text("fixture:pantry-sheet", exact=True)).to_be_visible()
+                expect(earlier.get_by_text("https://example.invalid/pantry-sheet", exact=True)).to_be_visible()
                 expect(earlier.get_by_text("Count the <loading bay> as well.", exact=False)).to_be_visible()
                 expect(latest.get_by_text(current["id"], exact=True)).to_be_visible()
                 expect(latest.get_by_text("fixture:loading-bay", exact=True)).to_be_visible()
