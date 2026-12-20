@@ -40,6 +40,15 @@ class DebianPackageTests(unittest.TestCase):
         result = subprocess.run(command, cwd=self.root, check=True, text=True, stdout=subprocess.PIPE)
         return Path(result.stdout.strip().splitlines()[-1])
 
+    def test_existing_package_is_not_replaced(self):
+        output = self.root / "out"
+        command = self.pack_command(ROOT / "scripts/package-deb.py", output)
+        before = self.build_package(command)
+        contents = before.read_bytes()
+        result = subprocess.run(command, cwd=self.root, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(before.read_bytes(), contents)
+
     def test_packages_only_the_production_elf_and_release_notices(self):
         root, bundle, notices = self.root, self.bundle, self.notices
         script = ROOT / 'scripts/package-deb.py'

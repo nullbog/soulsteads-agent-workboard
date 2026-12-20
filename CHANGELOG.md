@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Provide native Linux x86-64 and ARM64 and macOS Intel and Apple Silicon release archives, with Debian packages on both Linux architectures.
+- Stage and verify the complete six-file release collection and checksum manifest before publishing.
+- Validate installed first-run behavior, durable SQLite state, and the dashboard after restart.
+- Keep existing Linux service bootstrap and Apple Silicon local archive workflows available.
+
 ## 0.4.0 (unreleased)
 
 Changes since [v0.3.0](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.3.0).

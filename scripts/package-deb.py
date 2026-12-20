@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -112,8 +113,8 @@ def main():
         for path in [stage, *stage.rglob('*')]:
             path.chmod(0o755 if path.is_dir() or path == bindir / BINARY else 0o644)
         candidate = work / output.name
-        subprocess.run(['dpkg-deb', '--root-owner-group', '-Zxz', '--build', stage, candidate], check=True)
-        candidate.replace(output)
+        subprocess.run(['dpkg-deb', '--root-owner-group', '-Zxz', '--build', stage, candidate], check=True, stdout=sys.stderr)
+        os.link(candidate, output)
     print(output)
 
 

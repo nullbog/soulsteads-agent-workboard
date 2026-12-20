@@ -543,3 +543,5 @@ folder on an Apple Silicon Mac.
 ## License
 
 [Apache-2.0](LICENSE).
+
+See [native releases](docs/native-releases.md) for platform archives, Debian packages, checksums, and staging instructions.

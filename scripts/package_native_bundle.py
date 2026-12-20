@@ -41,20 +41,22 @@ def package_notices(metadata_path, repo_root, bundle):
                  if path.is_file() and LEGAL.match(path.name) and path.suffix != ".rs"}
         if package["license_file"]:
             files.add(source / package["license_file"])
-        if not package["license"] and not files:
+        if not files:
             raise ValueError(f"No declared license or notice files for {name}")
         copied = []
         for path in sorted(files):
             relative = path.relative_to(source)
             if ".." in relative.parts or not path.resolve().is_relative_to(source):
                 raise ValueError(f"License file outside crate: {name}")
+            if not path.read_bytes().strip():
+                raise ValueError(f"Empty license file for {name}: {relative}")
             destination = target / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(path, destination)
             copied.append(relative.as_posix())
         rows.append(f"{name}\t{package['license'] or 'See packaged license file'}\t{', '.join(copied)}\n")
     (notices / "INDEX.tsv").write_text(
-        "Crate\tDeclared license\tFiles supplied by the crate\n" + "".join(rows)
+        "Crate\tDeclared license\tBundled notice files\n" + "".join(rows)
     )
 
 
