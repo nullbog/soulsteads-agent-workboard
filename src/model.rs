@@ -267,6 +267,7 @@ pub enum Command {
         #[serde(default)]
         capabilities: Vec<String>,
     },
+    /// Changes registry status. Local operator only after private project activation.
     AgentSetActive {
         id: String,
         active: bool,
@@ -289,6 +290,22 @@ pub enum Command {
         name: String,
         #[serde(default)]
         description: String,
+    },
+    /// Create a new private project under the authenticated agent. Its key is generated.
+    ProjectCreatePrivate {
+        name: String,
+        #[serde(default)]
+        description: String,
+    },
+    /// Grant an active registered agent access to your private project.
+    ProjectMemberGrant {
+        project: String,
+        agent: String,
+    },
+    /// Revoke a member's access. The private project's owner cannot be removed.
+    ProjectMemberRevoke {
+        project: String,
+        agent: String,
     },
     ProjectList {},
     IssueCreate {
@@ -470,6 +487,8 @@ pub enum Command {
     },
     /// Save a search under a name for every agent to reuse with `issue_search`. Only
     /// its owner can replace or delete it. The query is validated when saved.
+    /// Once private projects are activated, existing filters remain shared but
+    /// cannot be created or replaced.
     FilterSave {
         name: String,
         query: String,
@@ -501,8 +520,8 @@ pub enum Command {
 }
 
 impl Command {
-    /// Administration that handles secrets or outbound integrations. It is limited
-    /// to trusted local operator sessions and never offered to key-authenticated agents.
+    /// Commands that always require a trusted local operator session.
+    /// Database-dependent restrictions are enforced in the store transaction.
     pub fn is_operator_only(&self) -> bool {
         matches!(
             self,

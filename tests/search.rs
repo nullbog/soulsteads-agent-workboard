@@ -1396,10 +1396,13 @@ fn the_tool_schema_advertises_search_and_filters() {
         "filter_delete",
         "issue_submit",
         "issue_review",
+        "project_create_private",
+        "project_member_grant",
+        "project_member_revoke",
     ] {
         assert!(ops.contains(&op.to_owned()), "{op} missing from {ops:?}");
     }
-    assert_eq!(ops.len(), 38);
+    assert_eq!(ops.len(), 41);
     let reply = ask(
         &mut server,
         3,

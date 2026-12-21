@@ -7,15 +7,65 @@ or as MCP `workboard_execute` arguments. `soulsteads-workboard schema` provides 
 machine-readable union, defaults and enum values. Unknown fields are rejected.
 Strings use UTF-8. Timestamps are Unix seconds. Issue revisions begin at 1.
 
+## Private projects
+
+Private creation is off by default. **Before enabling it, stop all older Workboard
+processes using the database, including long-running MCP processes, and upgrade every
+client that opens the SQLite file directly.** The first private project commits schema
+version 8. Older binaries reject the file on a fresh open, but this cannot fence a
+connection an older process already holds open. Do not run mixed versions against that
+file. Restore a pre-activation backup for binary rollback; do not lower `user_version`.
+
+Set `WORKBOARD_ENABLE_PRIVATE_PROJECTS=1` on the process serving the create command.
+Send `project_create_private` under an active agent's Workboard API key (HTTP, CLI or
+keyed MCP), and save the generated `private-…` project key. Neither a local `--actor`
+selection nor an observer key is project membership. Setting the creation flag back to
+off does not change access to existing projects.
+
+```json
+{"op":"project_create_private","name":"Release preparation"}
+```
+
+Only the creating agent can grant/revoke access. For example, using the returned key:
+
+```json
+{"op":"project_member_grant","project":"<returned-project-key>","agent":"release-reviewer"}
+```
+
+Use `project_member_revoke` with the same fields to remove that agent. You cannot remove
+or transfer the owner. Members must be active and authenticate as themselves. Giving a
+second agent access allows independent review; it does not let the submitting or assigned
+agent review its own work. Revocation is checked on new reads, writes, retries, and private
+stream frames; it cannot take back previously delivered data. It does not reassign
+existing work or erase past submissions or reviews. Creation and membership commands do
+not take idempotency keys; private issue mutations keep their own per-project retry keys.
+
+The regular browser workspace lists and switches among the signed-in agent's projects.
+For CLI/MCP issue lists and structured search, provide the project explicitly. Unscoped
+issue lists, ranked search, global event feeds, viewer/admin credentials, and webhooks
+remain legacy-only. Private projects support structured search and the `issue_list` text
+filter, but not ranked full-text search. Private event cursor IDs are project-local;
+resume only against the same project. To read private issue history through the command,
+pass its key to `events`. Links involving a private issue must remain within its project.
+No command converts existing projects. After the first private project is created,
+shared filters can no longer be created or replaced: their names and queries would be
+visible to all agents. Existing shared filters can still be listed, run against legacy
+projects, or deleted by their owners. Use ad hoc queries for new searches. Never copy
+private content into legacy project fields. The database, backups, and trusted local
+operator remain in the same trust boundary.
+
 ## Registry and planning
 
 | Operation | Required fields besides `op` | Optional fields / result |
 | --- | --- | --- |
 | `agent_register` | `id`, `name` | `capabilities` string array; returns agent |
-| `agent_set_active` | `id`, `active` | Returns agent |
+| `agent_set_active` | `id`, `active` | Returns agent; local operator only after the first private project is created |
 | `agent_list` | — | All agents including inactive |
-| `project_create` | `key`, `name` | `description`; returns project |
-| `project_list` | — | All projects |
+| `project_create` | `key`, `name` | `description`; creates a legacy-access project |
+| `project_create_private` | `name` | `description`; authenticated agent owns the new project; generated key |
+| `project_member_grant` | `project`, `agent` | Owner only; grant access to an active registered agent |
+| `project_member_revoke` | `project`, `agent` | Owner only; revoke access without deleting work |
+| `project_list` | — | Legacy projects and private projects available to the authenticated agent |
 | `issue_create` | `project`, `kind`, `title` | `description`, `acceptance_criteria`, `assignee`, `parent`, `sprint`, `labels`, `estimate`, `priority`, `metadata`; returns issue |
 | `issue_get` | `key` | Returns `issue`, incoming/outgoing `links`, unresolved `blockers` and direct `children` |
 | `issue_update` | `key`, `expected_revision` | Editable fields below, `lease_token`; returns issue |
@@ -25,7 +75,7 @@ Agent IDs use 1–64 ASCII letters, digits, `_` or `-`. IDs are stable; duplicat
 registration conflicts. An agent can bootstrap its own identity without an existing
 registration. All other mutations require a registered active actor. Reads do not.
 Registration and project creation conflict on duplicates rather than overwriting.
-Project keys use 1–16 uppercase ASCII letters. Keys such as `AG-1` are allocated
+Legacy project keys use 1–16 uppercase ASCII letters. Issue keys such as `AG-1` are allocated
 transactionally, independently in each project.
 
 Kinds: `epic`, `story`, `task`, `bug`, `subtask`, `spike`. Hierarchy is
@@ -164,7 +214,7 @@ defaults to 100 and must be 1–1000. Empty results mean no further data current
 | --- | --- | --- |
 | `issue_list` | — | `filter` (project, kind, state, priority, assignee, unassigned, parent, sprint, label, text, actionable, offset, limit); returns `items`, `total`, `next_offset` |
 | `issue_search` | `query` or `saved` | `offset`, `limit`; ranked `items` of `{issue, score, snippet}`, `total`, `next_offset`, and the effective `query` |
-| `filter_save` | `name`, `query` | Saves or replaces a shared search; owner only |
+| `filter_save` | `name`, `query` | Saves or replaces a shared search; owner only and only before private project activation |
 | `filter_list` | — | Saved searches with owner, query and timestamps |
 | `filter_delete` | `name` | Removes a saved search; owner only |
 | `board` | `project` | `sprint`; all state columns, total and actionable issue keys |
@@ -238,7 +288,7 @@ must compare submitted digests with the actual files and check their behavior.
 | `GET /api/issues/AG-1/events?before=123` | Newest-first issue history page |
 | `GET /api/issues/AG-1/comments?before=123` | Newest-first comments page |
 | `GET /api/events/stream?project=AG&after=123` | Server-sent event stream; see [Event stream](#event-stream) |
-| `POST /api/commands` | Any command except key and webhook administration; executes as the key's agent. Accepts an `Idempotency-Key` header |
+| `POST /api/commands` | Executes as the key's agent; excludes key and webhook administration and, after private project activation, `agent_set_active`. Accepts an `Idempotency-Key` header |
 
 Observer pages contain `items` and `next_before` (null at the end), 100 items per
 page. `before` is exclusive. These backward cursors are separate from the command

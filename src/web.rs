@@ -74,6 +74,14 @@ enum Session {
     BoardViewer,
     Human(Identity),
 }
+
+fn observer_key(session: Option<Extension<Session>>) -> Option<String> {
+    match session {
+        Some(Extension(Session::Agent(_, token))) => Some(token),
+        _ => None, // viewer and activity admin have no membership authority
+    }
+}
+
 #[derive(Default, Deserialize)]
 struct StreamQuery {
     project: Option<String>,
@@ -420,7 +428,11 @@ async fn authenticate(
     }
 }
 fn failure(error: Error) -> Response {
+    if matches!(error, Error::Unauthorized) {
+        return unauthorized();
+    }
     let status = match error {
+        Error::Forbidden(_) => StatusCode::FORBIDDEN,
         Error::NotFound(_) => StatusCode::NOT_FOUND,
         Error::Invalid(_) => StatusCode::BAD_REQUEST,
         Error::Conflict(_) => StatusCode::CONFLICT,
@@ -469,12 +481,25 @@ async fn query_replayable(
             .into_response(),
     }
 }
-async fn overview(State(db): State<Database>, Query(q): Query<Browse>) -> Response {
-    query(db, true, move |s| s.observation(q.project.as_deref())).await
-}
-async fn activity(State(db): State<Database>, Query(q): Query<Browse>) -> Response {
+async fn overview(
+    State(db): State<Database>,
+    session: Option<Extension<Session>>,
+    Query(q): Query<Browse>,
+) -> Response {
+    let token = observer_key(session);
     query(db, true, move |s| {
-        s.observation_activity(q.project.as_deref(), None, q.before)
+        s.observation_as(token.as_deref(), q.project.as_deref())
+    })
+    .await
+}
+async fn activity(
+    State(db): State<Database>,
+    session: Option<Extension<Session>>,
+    Query(q): Query<Browse>,
+) -> Response {
+    let token = observer_key(session);
+    query(db, true, move |s| {
+        s.observation_activity_as(token.as_deref(), q.project.as_deref(), None, q.before)
     })
     .await
 }
@@ -482,25 +507,40 @@ async fn admin_activity(State(db): State<Database>, Query(q): Query<Browse>) -> 
     query(db, true, move |s| s.admin_activity(q.before)).await
 }
 
-async fn issue(State(db): State<Database>, Path(key): Path<String>) -> Response {
-    query(db, true, move |s| s.observation_issue(&key)).await
+async fn issue(
+    State(db): State<Database>,
+    session: Option<Extension<Session>>,
+    Path(key): Path<String>,
+) -> Response {
+    let token = observer_key(session);
+    query(db, true, move |s| {
+        s.observation_issue_as(token.as_deref(), &key)
+    })
+    .await
 }
 async fn issue_activity(
     State(db): State<Database>,
+    session: Option<Extension<Session>>,
     Path(key): Path<String>,
     Query(q): Query<Browse>,
 ) -> Response {
+    let token = observer_key(session);
     query(db, true, move |s| {
-        s.observation_activity(None, Some(&key), q.before)
+        s.observation_activity_as(token.as_deref(), None, Some(&key), q.before)
     })
     .await
 }
 async fn comments(
     State(db): State<Database>,
+    session: Option<Extension<Session>>,
     Path(key): Path<String>,
     Query(q): Query<Browse>,
 ) -> Response {
-    query(db, true, move |s| s.observation_comments(&key, q.before)).await
+    let token = observer_key(session);
+    query(db, true, move |s| {
+        s.observation_comments_as(token.as_deref(), &key, q.before)
+    })
+    .await
 }
 async fn command(
     State(db): State<Database>,
@@ -509,7 +549,7 @@ async fn command(
     headers: HeaderMap,
     Json(command): Json<Command>,
 ) -> Response {
-    let Session::Agent(agent, _) = session else {
+    let Session::Agent(_, token) = session else {
         return unauthorized();
     };
     if command.is_operator_only() {
@@ -523,7 +563,7 @@ async fn command(
         }
     };
     let response = query_replayable(db, false, move |s| {
-        s.execute_idempotent(&agent.id, key.as_deref(), command)
+        s.execute_with_api_key(&token, key.as_deref(), command)
     })
     .await;
     if response.status().is_success() {
@@ -567,11 +607,16 @@ async fn stream(
     // Subscribing first means a write landing during setup still wakes the stream.
     let wake = hub.subscribe();
     let start = {
-        let (db, project, after) = (db.clone(), q.project.clone(), resume.or(q.after));
+        let (db, project, after, token) = (
+            db.clone(),
+            q.project.clone(),
+            resume.or(q.after),
+            agent_token.clone(),
+        );
         tokio::task::spawn_blocking(move || {
             db.lock()
                 .map_err(|_| Error::Invalid("stream unavailable".into()))?
-                .stream_cursor(project.as_deref(), after)
+                .stream_cursor_as(token.as_deref(), project.as_deref(), after)
         })
         .await
     };
@@ -614,11 +659,9 @@ async fn stream(
             );
             let fetched = tokio::task::spawn_blocking(move || {
                 let store = db.lock().ok()?;
-                // Revocation or deactivation ends the stream on the next check.
-                if let Some(token) = token {
-                    matches!(store.authenticate(&token), Ok(Some(_))).then_some(())?;
-                }
-                store.events_after(project.as_deref(), cursor, 100).ok()
+                store
+                    .events_after_as(token.as_deref(), project.as_deref(), cursor, 100)
+                    .ok()
             })
             .await
             .ok()

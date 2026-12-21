@@ -14,6 +14,19 @@ use rusqlite::{Connection, TransactionBehavior};
 
 pub const VERSION: i64 = 6;
 pub const ARTIFACT_VERSION: i64 = 7;
+pub const PRIVATE_PROJECT_VERSION: i64 = 8;
+
+pub(crate) fn enable_private_projects(conn: &Connection) -> Result<(), Error> {
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?
+        < PRIVATE_PROJECT_VERSION
+    {
+        enable_submission_artifacts(conn)?;
+        conn.execute_batch("DROP TRIGGER issues_fts_insert; DROP TRIGGER issues_fts_update;")?;
+        conn.execute_batch(&triggers(true))?;
+        conn.pragma_update(None, "user_version", PRIVATE_PROJECT_VERSION)?;
+    }
+    Ok(())
+}
 
 /// Activate the artifact document format in the same transaction as its first
 /// write. Earlier binaries can still open boards without artifact submissions.
@@ -100,6 +113,13 @@ CREATE TABLE IF NOT EXISTS idempotency(actor TEXT NOT NULL,key TEXT NOT NULL,req
 CREATE INDEX IF NOT EXISTS idempotency_created ON idempotency(created_at);
 CREATE TABLE IF NOT EXISTS webhooks(id TEXT PRIMARY KEY,doc TEXT NOT NULL CHECK(json_valid(doc)),secret TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS saved_filters(name TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES agents(id),query TEXT NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS private_projects(project TEXT PRIMARY KEY REFERENCES projects(id),owner TEXT NOT NULL REFERENCES agents(id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS project_members(project TEXT NOT NULL REFERENCES private_projects(project),agent TEXT NOT NULL REFERENCES agents(id),PRIMARY KEY(project,agent)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS private_events(project TEXT NOT NULL REFERENCES private_projects(project),id INTEGER NOT NULL,issue TEXT REFERENCES issues(id),actor TEXT NOT NULL,action TEXT NOT NULL,data TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(project,id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS private_events_issue ON private_events(project,issue,id);
+CREATE TABLE IF NOT EXISTS private_idempotency(project TEXT NOT NULL REFERENCES private_projects(project),actor TEXT NOT NULL,key TEXT NOT NULL,request_hash TEXT NOT NULL,response TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(project,actor,key)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS private_idempotency_created ON private_idempotency(project,created_at);
+CREATE TABLE IF NOT EXISTS private_comments(issue TEXT NOT NULL REFERENCES issues(id),id INTEGER NOT NULL,actor TEXT NOT NULL REFERENCES agents(id),body TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(issue,id)) WITHOUT ROWID;
 ";
 
 const INDEXES: &str = "
@@ -135,16 +155,21 @@ const TEXT_CHANGED: &str = "json_extract(old.doc,'$.title') IS NOT json_extract(
     OR json_extract(old.doc,'$.labels') IS NOT json_extract(new.doc,'$.labels')
     OR json_extract(old.doc,'$.acceptance_criteria') IS NOT json_extract(new.doc,'$.acceptance_criteria')";
 
-fn triggers() -> String {
+fn triggers(private_projects: bool) -> String {
+    let index_new = if private_projects {
+        "NOT EXISTS (SELECT 1 FROM private_projects WHERE project=new.project)"
+    } else {
+        "1"
+    };
     let new = fts_values("new");
     let joined = fts_values("i");
     format!(
         "
 CREATE TRIGGER IF NOT EXISTS issues_fts_insert AFTER INSERT ON issues BEGIN
-  INSERT INTO issue_fts({FTS_COLUMNS}) SELECT {new};
+  INSERT INTO issue_fts({FTS_COLUMNS}) SELECT {new} WHERE {index_new};
   INSERT OR IGNORE INTO issue_labels(issue,label) SELECT new.id, value FROM json_each(new.doc,'$.labels');
 END;
-CREATE TRIGGER IF NOT EXISTS issues_fts_update AFTER UPDATE OF doc ON issues WHEN {TEXT_CHANGED} BEGIN
+CREATE TRIGGER IF NOT EXISTS issues_fts_update AFTER UPDATE OF doc ON issues WHEN ({TEXT_CHANGED}) AND {index_new} BEGIN
   DELETE FROM issue_fts WHERE rowid=old.rowid;
   INSERT INTO issue_fts({FTS_COLUMNS}) SELECT {new};
 END;
@@ -195,12 +220,12 @@ fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, Erro
 pub fn migrate(conn: &mut Connection) -> Result<(), Error> {
     let newer = || Error::Invalid("database schema is newer than this binary".into());
     let mut version = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    if version > ARTIFACT_VERSION {
+    if version > PRIVATE_PROJECT_VERSION {
         return Err(newer());
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     version = tx.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?;
-    if version > ARTIFACT_VERSION {
+    if version > PRIVATE_PROJECT_VERSION {
         return Err(newer());
     }
     tx.execute_batch(BASE)?;
@@ -248,10 +273,11 @@ pub fn migrate(conn: &mut Connection) -> Result<(), Error> {
     if fresh_fts {
         let row = fts_values("i");
         tx.execute_batch(&format!(
-            "INSERT INTO issue_fts({FTS_COLUMNS}) SELECT {row} FROM issues i;"
+            "INSERT INTO issue_fts({FTS_COLUMNS}) SELECT {row} FROM issues i
+             WHERE NOT EXISTS (SELECT 1 FROM private_projects WHERE project=i.project);"
         ))?;
     }
-    tx.execute_batch(&triggers())?;
+    tx.execute_batch(&triggers(version >= PRIVATE_PROJECT_VERSION))?;
     if version < 5 {
         // Historical events are issue documents, and cached claim responses wrap
         // the issue in `claimed`. Preserve the audit and retry records themselves.

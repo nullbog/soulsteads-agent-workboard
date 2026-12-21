@@ -103,6 +103,7 @@ let refreshing = false;
 let lastRefresh = 0;
 let streamLive = false;
 let streamToken = "";
+let streamProject = "";
 let streamAbort = null;
 let wakeTimer = 0;
 let detailKey = null;
@@ -658,7 +659,7 @@ function replaceOptions(select, values, first) {
 function updateSelectors() {
   $("#project").replaceChildren(
     ...snapshot.projects.map((p) =>
-      h("option", { value: p.key }, `${p.key} · ${p.name}`),
+      h("option", { value: p.key }, p.visibility === "private" ? `${p.name} · Private` : `${p.key} · ${p.name}`),
     ),
   );
   if (!snapshot.projects.length)
@@ -703,28 +704,34 @@ function stopStream() {
   streamAbort?.abort();
   streamAbort = null;
   streamToken = "";
+  streamProject = "";
   streamLive = false;
   clearTimeout(wakeTimer);
 }
-async function followEvents() {
-  if (!token || token === managerSession || streamToken === token) return;
+async function followEvents(project = "") {
+  if (!token || token === managerSession || (streamToken === token && streamProject === project)) return;
   stopStream();
   const mine = token;
   const controller = new AbortController();
   streamAbort = controller;
   streamToken = mine;
+  streamProject = project;
+  const path = project ? `/api/events/stream?project=${encodeURIComponent(project)}` : "/api/events/stream";
   let delay = 1000;
   try {
     while (!controller.signal.aborted && token === mine) {
       try {
-        const response = await fetch("/api/events/stream", {
+        const response = await fetch(path, {
           headers: { Authorization: `Bearer ${mine}` },
           cache: "no-store",
           credentials: "omit",
           signal: controller.signal,
         });
-        // Refresh handles invalid keys, which returns the user to sign-in.
-        if (response.status === 401 || response.status === 403) return;
+        // Reconcile revocation using the authoritative overview, not a stale picker.
+        if (response.status === 401 || response.status === 403 || (project && response.status === 404)) {
+          if (!controller.signal.aborted) wake();
+          return;
+        }
         if (!response.ok || !response.body) throw new Error("stream unavailable");
         streamLive = true;
         delay = 1000;
@@ -734,7 +741,10 @@ async function followEvents() {
         let buffer = "";
         for (;;) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            if (project && !controller.signal.aborted) wake();
+            break;
+          }
           buffer += decoder.decode(value, { stream: true });
           let end;
           while ((end = buffer.indexOf("\n\n")) >= 0) {
@@ -754,6 +764,7 @@ async function followEvents() {
     if (streamAbort === controller) {
       streamAbort = null;
       streamToken = "";
+      streamProject = "";
       streamLive = false;
     }
   }
@@ -761,6 +772,7 @@ async function followEvents() {
 // Keep planning drafts local to the current signed-in tab and project.
 function selectProjectWithSprintDraft(next) {
   if (next === selectedProject) return;
+  if (streamProject) stopStream();
   const form = $("#create-sprint-form");
   const name = form.elements.namedItem("name");
   const goal = form.elements.namedItem("goal");
@@ -841,7 +853,10 @@ async function refresh(initial = null) {
         ).values(),
       ];
     snapshot = data;
-    if (!adminSession) followEvents();
+    if (!adminSession) {
+      const privateProject = data.projects.find((project) => project.key === data.project && project.visibility === "private");
+      followEvents(privateProject?.key);
+    }
     $("#error").hidden = true;
     connection(true, "Live");
     $("#updated").textContent =
@@ -1177,7 +1192,9 @@ function renderBoard() {
       empty(
         "No matching issues",
         $("#search").value.trim()
-          ? "The board filters keys, titles, descriptions, labels, and acceptance criteria. Use issue_search for full-text search, including comments. Try another search or clear the filters."
+          ? (snapshot.projects.some((p) => p.key === selectedProject && p.visibility === "private")
+              ? "The board filters keys, titles, descriptions, labels, and acceptance criteria. Ranked full-text search is not available for private projects. Try another search or clear the filters."
+              : "The board filters keys, titles, descriptions, labels, and acceptance criteria. Use issue_search for full-text search, including comments. Try another search or clear the filters.")
           : "Try another search or clear the filters to see all project work.",
         viewSymbols.search,
       ),

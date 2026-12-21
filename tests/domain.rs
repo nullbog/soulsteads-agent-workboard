@@ -445,7 +445,7 @@ fn cross_project_integrity_priorities_and_future_schema_rejection() {
     conn.pragma_update(
         None,
         "user_version",
-        agent_workboard::schema::ARTIFACT_VERSION + 1,
+        agent_workboard::schema::PRIVATE_PROJECT_VERSION + 1,
     )
     .unwrap();
     assert!(matches!(

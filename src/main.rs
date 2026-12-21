@@ -425,6 +425,9 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
             return Err(e.json());
         }
     };
+    if std::env::var("WORKBOARD_ENABLE_PRIVATE_PROJECTS").as_deref() == Ok("1") {
+        store = store.allow_private_project_creation();
+    }
     if let Some(key) = args
         .api_key
         .as_deref()
@@ -468,9 +471,13 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
                     json!({"code":"forbidden","message":"Key and webhook administration requires local operator mode without an API key"}),
                 );
             }
-            let (result, replayed) = store
-                .execute_idempotent(&args.actor, idempotency_key.as_deref(), command)
-                .map_err(|e| e.json())?;
+            let (result, replayed) = match args.api_key.as_deref() {
+                Some(token) => {
+                    store.execute_with_api_key(token, idempotency_key.as_deref(), command)
+                }
+                None => store.execute_idempotent(&args.actor, idempotency_key.as_deref(), command),
+            }
+            .map_err(|e| e.json())?;
             if replayed {
                 println!("{}", json!({"ok":true,"result":result,"replayed":true}));
             } else {

@@ -59,7 +59,7 @@ pub fn command_schema() -> Value {
 /// command variant rejects unknown fields, so the key is added to each of them.
 fn tool_schema() -> Value {
     let mut schema = command_schema();
-    let key = json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$","description":"Optional. Retrying a mutation with the same key and arguments returns the original result with replayed:true instead of applying it twice. Reusing a key for a different command is a conflict. Keys last 24 hours and are scoped to the acting agent."});
+    let key = json!({"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_.:-]+$","description":"Optional. Retrying a mutation with the same key and arguments returns the original result with replayed:true instead of applying it twice. Reusing a key for a different command is a conflict. Keys last 24 hours and are scoped to the acting agent and, for private work, its project."});
     if let Some(variants) = schema.get_mut("oneOf").and_then(Value::as_array_mut) {
         for variant in variants {
             if let Some(properties) = variant.get_mut("properties").and_then(Value::as_object_mut) {
@@ -376,11 +376,10 @@ impl Server {
                                 "key and webhook administration requires local operator mode",
                             ));
                         }
-                        tool_result(self.store.execute_idempotent(
-                            &self.actor,
-                            idempotency_key.as_deref(),
-                            command,
-                        ))
+                        tool_result(match &self.api_key {
+                            Some(token) => self.store.execute_with_api_key(token, idempotency_key.as_deref(), command),
+                            None => self.store.execute_idempotent(&self.actor, idempotency_key.as_deref(), command),
+                        })
                     }
                     Err(error) => tool_result(Err(crate::Error::Invalid(error.to_string()))),
                 }
@@ -432,7 +431,11 @@ impl Server {
                 let Some(c) = command else {
                     return Some(resource_not_found(id, modern, uri, "resource not found"));
                 };
-                match self.store.execute(&self.actor, c) {
+                let outcome = match &self.api_key {
+                    Some(token) => self.store.execute_with_api_key(token, None, c).map(|(value, _)| value),
+                    None => self.store.execute(&self.actor, c),
+                };
+                match outcome {
                     Ok(mut v) => {
                         redact_leases(&mut v);
                         resource(uri, v)

@@ -1899,6 +1899,89 @@ def validate_review_card_outcomes(browser, origin, agent_key, cli):
             expect(card.locator(".card-review")).to_have_count(0)
 
 
+def validate_private_projects(binary, chromium):
+    with tempfile.TemporaryDirectory(prefix="workboard-private-") as temp:
+        database = Path(temp) / "web.sqlite3"
+        env = {**os.environ, "WORKBOARD_ENABLE_PRIVATE_PROJECTS": "1"}
+        env.pop("WORKBOARD_API_KEY", None)
+        activity = "wba_" + secrets.token_hex(32)
+        viewer = "wbv_" + secrets.token_hex(32)
+        env["WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256"] = hashlib.sha256(activity.encode()).hexdigest()
+        env["WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256"] = hashlib.sha256(viewer.encode()).hexdigest()
+        args = [str(binary), "--db", str(database), "--actor", "owner"]
+
+        def cli(command, token=None):
+            cli_env = {**env, **({"WORKBOARD_API_KEY": token} if token else {})}
+            result = subprocess.run(args + ["run"], input=json.dumps(command), capture_output=True,
+                                    text=True, env=cli_env, timeout=10)
+            assert result.returncode == 0, result.stdout or result.stderr
+            return json.loads(result.stdout)["result"]
+
+        keys = {}
+        for actor in ("owner", "reviewer", "outsider"):
+            cli({"op": "agent_register", "id": actor, "name": actor})
+            keys[actor] = cli({"op": "api_key_create", "agent": actor, "label": "Browser fixture"})["api_key"]
+        cli({"op": "project_create", "key": "OPEN", "name": "Legacy fixture"})
+        cli({"op": "issue_create", "project": "OPEN", "kind": "task", "title": "Legacy public control"})
+        project = cli({"op": "project_create_private", "name": "Private browser fixture"}, keys["owner"])["key"]
+        cli({"op": "issue_create", "project": project, "kind": "task", "title": "Protected issue fixture"}, keys["owner"])
+        grant = {"op": "project_member_grant", "project": project, "agent": "reviewer"}
+        revoke = {**grant, "op": "project_member_revoke"}
+        process = subprocess.Popen(args + ["web", "--listen", "127.0.0.1:0"], env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        stderr = process.stderr
+        assert stderr is not None
+        try:
+            lines = queue.Queue()
+            threading.Thread(target=lambda: lines.put(stderr.readline()), daemon=True).start()
+            line = lines.get(timeout=10)
+            origin = "http://" + line.split("http://", 1)[1].split()[0]
+            with sync_playwright() as playwright:
+                with playwright.chromium.launch(executable_path=chromium) as browser:
+                    for width in (1280, 390):
+                        cli(grant, keys["owner"])
+                        with browser.new_context(viewport={"width": width, "height": 844}) as context:
+                            page = context.new_page()
+                            page.goto(origin)
+                            page.get_by_label("Workboard key", exact=True).fill(keys["reviewer"])
+                            page.get_by_role("button", name="Connect to workboard").click()
+                            picker = page.get_by_role("combobox", name="Project", exact=True)
+                            public = page.get_by_role("button", name="OPEN-1: Legacy public control", exact=True)
+                            secret = page.get_by_role("button", name=f"{project}-1: Protected issue fixture", exact=True)
+                            expect(public).to_be_visible()
+                            expect(picker.get_by_role("option").filter(has_text="Private browser fixture")).to_have_count(1)
+                            with page.expect_request(lambda r: r.url == f"{origin}/api/events/stream?project={project}", timeout=4000):
+                                picker.select_option(project)
+                            expect(secret).to_be_visible()
+                            expect(public).to_have_count(0)
+                            cli(revoke, keys["owner"])
+                            expect(public).to_be_visible(timeout=8000)
+                            expect(secret).to_have_count(0)
+                            expect(picker.get_by_role("option").filter(has_text="Private browser fixture")).to_have_count(0)
+                            print(f"{width}px: granted reviewer switched to private project; revocation removed its board and picker entry", flush=True)
+                    for token, prefix in ((keys["outsider"], "/api"), (viewer, "/api"), (activity, "/api/admin")):
+                        api = playwright.request.new_context(base_url=origin, extra_http_headers={"Authorization": "Bearer " + token})
+                        try:
+                            overview = api.get(f"{prefix}/overview")
+                            assert overview.ok, overview.status
+                            assert [p["key"] for p in overview.json()["projects"]] == ["OPEN"]
+                            for path in (f"/overview?project={project}", f"/issues/{project}-1", f"/issues/{project}-1/events", f"/issues/{project}-1/comments"):
+                                assert api.get(prefix + path).status == 404, path
+                            result = api.get(prefix + "/activity")
+                            assert result.ok and project not in result.text()
+                        finally:
+                            api.dispose()
+                    print("Outsider, board viewer and activity administrator saw only legacy data", flush=True)
+        finally:
+            process.terminate()
+            try:
+                process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=4)
+            stderr.close()
+
+
 if __name__ == "__main__":
     from validate_agent_lease_expiry import validate_agent_lease_expiry
 
@@ -1908,7 +1991,9 @@ if __name__ == "__main__":
     parser.add_argument("--with-deps", action="store_true", help="Install Chromium system dependencies too (Linux/CI)")
     parser.add_argument("--screenshots", help="Optional directory for desktop/mobile QA screenshots")
     parser.add_argument("--chromium", default=os.environ.get("WORKBOARD_CHROMIUM"), help="Use an already installed Chromium executable")
-    parser.add_argument("--human-only", action="store_true", help="Run human sign-in tests only (requires an owner-controlled TMPDIR)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--human-only", action="store_true", help="Run human sign-in tests only (requires an owner-controlled TMPDIR)")
+    mode.add_argument("--private-projects-only", action="store_true", help="Only validate private project membership and scoped live refresh")
     args = parser.parse_args()
     if args.install_browser:
         subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"] + (["--with-deps"] if args.with_deps else []), check=True)
@@ -1920,6 +2005,10 @@ if __name__ == "__main__":
         validate_owner_enrollment(binary, args.chromium)
         validate_human_auth(binary, args.chromium)
         sys.exit(0)
+    validate_private_projects(Path(args.binary).resolve(strict=True), args.chromium)
+    if args.private_projects_only:
+        raise SystemExit(0)
+
     validate(Path(args.binary).resolve(strict=True), args.screenshots, args.chromium)
     validate_live_control_focus(Path(args.binary).resolve(strict=True), args.chromium)
     validate_issue_return_focus(Path(args.binary).resolve(strict=True), args.chromium)

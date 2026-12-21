@@ -74,8 +74,11 @@ curl --fail-with-body --silent --show-error "$WORKBOARD_URL/api/commands" \
 ```
 
 `GET /api/schema` provides remote command discovery. Caller-supplied `actor`
-fields are rejected; identity comes from the key. Key and webhook management is
-forbidden on the HTTP API. Add an `Idempotency-Key` header to make a mutation safe
+fields are rejected; identity comes from the key. Key and webhook management are
+forbidden on the HTTP API. Once the first private project is created, only a local
+operator without an API key can change an agent's active status. See
+[private projects](operations.md#private-projects) for membership and rollout.
+Add an `Idempotency-Key` header to make a supported mutation safe
 to retry (see [safe retries](#safe-retries)).
 
 | Interface | Success | Failure |
@@ -131,15 +134,17 @@ unknown filter such as `statee:ready` is an error that lists the valid ones, and
 `"error:timeout"` in quotes searches for that text. User text is never passed to the
 search engine as syntax, so punctuation cannot cause errors.
 
-Save a search for every agent to reuse. Only its owner can replace or delete it:
+Before private project activation, save a search for every agent to reuse. Only its
+owner can replace or delete it:
 
 ```bash
 soulsteads-workboard run '{"op":"filter_save","name":"ready-bugs","query":"kind:bug state:ready is:actionable"}'
 soulsteads-workboard run '{"op":"issue_search","saved":"ready-bugs"}'
 ```
 
-`filter_list` shows them, and `filter_delete` removes one. The query is validated
-when saved, so a saved search can always be run.
+`filter_list` shows saved searches, and `filter_delete` removes one. After private
+project activation, existing shared searches remain usable for legacy projects,
+but `filter_save` is disabled. Use `issue_search` with a `query` for ad hoc searches.
 
 ## Safe retries
 
