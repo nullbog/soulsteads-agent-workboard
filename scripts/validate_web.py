@@ -1908,9 +1908,15 @@ if __name__ == "__main__":
     parser.add_argument("--with-deps", action="store_true", help="Install Chromium system dependencies too (Linux/CI)")
     parser.add_argument("--screenshots", help="Optional directory for desktop/mobile QA screenshots")
     parser.add_argument("--chromium", default=os.environ.get("WORKBOARD_CHROMIUM"), help="Use an already installed Chromium executable")
+    parser.add_argument("--human-only", action="store_true", help="Run human sign-in tests only (requires an owner-controlled TMPDIR)")
     args = parser.parse_args()
     if args.install_browser:
         subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"] + (["--with-deps"] if args.with_deps else []), check=True)
+    if args.human_only:
+        from validate_human_auth import validate_human_auth
+
+        validate_human_auth(Path(args.binary).resolve(strict=True), args.chromium)
+        sys.exit(0)
     validate(Path(args.binary).resolve(strict=True), args.screenshots, args.chromium)
     validate_live_control_focus(Path(args.binary).resolve(strict=True), args.chromium)
     validate_issue_return_focus(Path(args.binary).resolve(strict=True), args.chromium)

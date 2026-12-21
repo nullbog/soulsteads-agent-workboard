@@ -22,9 +22,8 @@ reads back a ready story from a separate CLI process, and verifies a newly
 issued key through the session endpoint on ephemeral loopback. It does not
 install a service, log the key, or require Cargo on `PATH` or existing credentials.
 
-Validated on Linux with Rust/Cargo 1.99.1. The Rust suite has 69 integration tests
-(3 cycle, 10 domain, 4 interface/process, 23 push, 3 review, 15 search, 4 service-installation, and 7 web/authentication tests) plus 13 unit tests. Development dependencies for the
-SDK validator are pinned in `scripts/validate_mcp.py.lock` and `scripts/validate_web.py.lock`; Rust dependencies are
+Development dependencies for the SDK and browser validators are pinned in
+`scripts/validate_mcp.py.lock` and `scripts/validate_web.py.lock`; Rust dependencies are
 pinned in `Cargo.lock`. The command engine, HTTP server, CLI and MCP are Rust; the embedded dashboard
 uses plain JavaScript and CSS. Python is used only for independent SDK and
 browser integration validation.
@@ -90,6 +89,24 @@ recursive lease-secret redaction, monitoring without mutations, 205-entry cursor
 pagination, project isolation, per-agent key hashing/revocation/retirement, keyed
 CLI/MCP identity, live MCP revocation and version-1 database migration. Browser
 screenshots were inspected at 1440px and 390px widths during implementation.
+
+The Rust loopback tests in `tests/human_auth.rs` cover offline bootstrap, signer
+and role isolation, store permissions, expiry/restart, logout, lifecycle
+revocation, required HTTPS proxy-origin configuration, and stale binding denial.
+The separate Chromium journey uses the development-only loopback flag with
+synthetic accounts to exercise the real username/password form, existing board,
+read-only human role views, and same-tab reload after a shared cookie is replaced. Use an existing private
+scratch directory (an absolute path under an owner-controlled ancestor) as
+`TMPDIR`:
+
+```sh
+uv run --locked scripts/validate_web.py target/release/soulsteads-workboard --human-only
+```
+
+If Chromium reports a UNIX socket path length error on Linux, run the command
+from the same private scratch directory with `TMPDIR=/proc/self/cwd` and absolute
+paths to the script and binary. Pass `--chromium /path/to/chromium` to use an
+already-installed browser.
 
 ## Review a corrected submission
 

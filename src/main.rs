@@ -1,4 +1,6 @@
-use agent_workboard::{Command, Store, mcp, web};
+mod account_cli;
+
+use agent_workboard::{Command, Store, accounts::Accounts, mcp, web};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::{
@@ -29,6 +31,9 @@ struct Args {
     /// Authenticate as the key's agent (overrides --actor); prefer the env var.
     #[arg(long, env = "WORKBOARD_API_KEY", global = true, hide_env_values = true)]
     api_key: Option<String>,
+    /// Owner-private directory for local human accounts (opt-in).
+    #[arg(long, global = true)]
+    human_auth_dir: Option<PathBuf>,
     #[command(subcommand)]
     mode: Mode,
 }
@@ -52,7 +57,15 @@ enum Mode {
     Web {
         #[arg(long, default_value = "127.0.0.1:7878")]
         listen: std::net::SocketAddr,
+        /// Dedicated public HTTPS origin of the local TLS reverse proxy.
+        #[arg(long, conflicts_with = "human_dev_allow_http_loopback")]
+        human_origin: Option<String>,
+        /// Development only: accept human sign-in on plain HTTP loopback.
+        #[arg(long)]
+        human_dev_allow_http_loopback: bool,
     },
+    /// Manage local human accounts; passwords are read only from piped stdin.
+    Accounts(account_cli::Args),
     /// Install a systemd unit for the foreground dashboard server.
     Service {
         #[command(subcommand)]
@@ -360,6 +373,19 @@ fn main() -> ExitCode {
     }
 }
 fn run(mut args: Args) -> Result<(), serde_json::Value> {
+    // Clap's subcommand validation cannot see a global flag passed before `web`.
+    if let Mode::Web {
+        human_origin,
+        human_dev_allow_http_loopback,
+        ..
+    } = &args.mode
+        && args.human_auth_dir.is_none()
+        && (human_origin.is_some() || *human_dev_allow_http_loopback)
+    {
+        return Err(
+            json!({"code":"invalid_input","message":"Human browser options require --human-auth-dir"}),
+        );
+    }
     if matches!(args.mode, Mode::Schema) {
         println!("{}", mcp::command_schema());
         return Ok(());
@@ -385,6 +411,9 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
     }
     if matches!(args.mode, Mode::Setup) {
         return setup(&args.db, args.api_key.as_deref());
+    }
+    if let Mode::Accounts(command) = args.mode {
+        return command.run(args.human_auth_dir.as_deref(), args.api_key.is_some());
     }
     let mut store = match Store::open(&args.db) {
         Ok(store) => store,
@@ -458,14 +487,30 @@ fn run(mut args: Args) -> Result<(), serde_json::Value> {
                 std::process::exit(1);
             }
         }
-        Mode::Web { listen } => {
+        Mode::Web {
+            listen,
+            human_origin,
+            human_dev_allow_http_loopback,
+        } => {
             let runtime = tokio::runtime::Runtime::new()
                 .map_err(|e| json!({"code":"io","message":e.to_string()}))?;
+            let human = args
+                .human_auth_dir
+                .as_deref()
+                .map(Accounts::open)
+                .transpose()
+                .map_err(io_error)?;
             runtime
-                .block_on(web::serve(store, listen))
+                .block_on(web::serve_with_accounts(
+                    store,
+                    listen,
+                    human,
+                    human_origin,
+                    human_dev_allow_http_loopback,
+                ))
                 .map_err(|e| json!({"code":"io","message":e.to_string()}))?;
         }
-        Mode::Schema | Mode::Setup | Mode::Service { .. } => unreachable!(),
+        Mode::Schema | Mode::Setup | Mode::Service { .. } | Mode::Accounts(_) => unreachable!(),
     }
     Ok(())
 }

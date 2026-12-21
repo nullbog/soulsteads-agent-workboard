@@ -1,0 +1,504 @@
+//! Local human accounts. Neither an account nor a session is a board actor.
+use argon2::{
+    Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version,
+    password_hash::SaltString,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{self, Read},
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Component, Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+pub(crate) const TTL: i64 = 8 * 60 * 60;
+pub const MAX_PASSWORD: usize = 256;
+const DB: &str = "accounts.sqlite3";
+const APP_ID: u32 = 0x5742_4841;
+const VERSION: u32 = 1;
+const MAX_ACCOUNTS: u32 = 256;
+const MAX_SESSIONS: u32 = 8;
+const MEMORY: u32 = 19 * 1024;
+const ITERATIONS: u32 = 2;
+const LANES: u32 = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    BoardViewer,
+    ActivityReader,
+    AccountAdmin,
+}
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Self::BoardViewer => "board_viewer",
+            Self::ActivityReader => "activity_reader",
+            Self::AccountAdmin => "account_admin",
+        }
+    }
+    fn parse(s: &str) -> Result<Self, Error> {
+        match s {
+            "board_viewer" => Ok(Self::BoardViewer),
+            "activity_reader" => Ok(Self::ActivityReader),
+            "account_admin" => Ok(Self::AccountAdmin),
+            _ => Err(Error::Storage),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct Identity {
+    pub username: String,
+    pub role: Role,
+}
+#[derive(Serialize)]
+pub struct Account {
+    #[serde(flatten)]
+    identity: Identity,
+    enabled: bool,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("account storage is unavailable or not private")]
+    Storage,
+    #[error("invalid username or password")]
+    Credentials,
+    #[error("account administrator credentials are required")]
+    Forbidden,
+    #[error("account or account store already exists, or account limit reached")]
+    Exists,
+    #[error("account not found")]
+    Missing,
+    #[error("cannot disable or demote the last active account administrator")]
+    LastAdmin,
+    #[error(
+        "username must be 1–64 lowercase ASCII letters, digits, underscores or hyphens, beginning with a letter or digit"
+    )]
+    Username,
+    #[error("password must be 12–256 UTF-8 bytes without control characters")]
+    Password,
+}
+impl From<rusqlite::Error> for Error {
+    fn from(_: rusqlite::Error) -> Self {
+        Self::Storage
+    }
+}
+impl From<io::Error> for Error {
+    fn from(_: io::Error) -> Self {
+        Self::Storage
+    }
+}
+
+pub enum Change<'a> {
+    Create(Role, &'a str),
+    Role(Role),
+    Password(&'a str),
+    Enable(bool),
+    Revoke,
+}
+
+#[derive(Clone)]
+pub struct Accounts(PathBuf);
+
+fn validate_dir(dir: &Path) -> Result<(), Error> {
+    let uid = unsafe { libc::geteuid() };
+    if !dir.is_absolute() || dir == Path::new("/") {
+        return Err(Error::Storage);
+    }
+    // Only the service UID and root may control namespace changes. Refuse
+    // symlinks and writable ancestors, even when the final directory is 0700.
+    let mut prefix = PathBuf::new();
+    for part in dir.components() {
+        if !matches!(part, Component::RootDir | Component::Normal(_)) {
+            return Err(Error::Storage);
+        }
+        prefix.push(part);
+        let md = fs::symlink_metadata(&prefix)?;
+        if !md.is_dir() || (md.uid() != uid && md.uid() != 0) || md.mode() & 0o022 != 0 {
+            return Err(Error::Storage);
+        }
+        if prefix == dir && (md.uid() != uid || md.mode() & 0o7777 != 0o700) {
+            return Err(Error::Storage);
+        }
+    }
+    Ok(())
+}
+
+fn private_file(md: &fs::Metadata) -> Result<(), Error> {
+    if !md.is_file()
+        || md.nlink() != 1
+        || md.uid() != unsafe { libc::geteuid() }
+        || md.mode() & 0o7777 != 0o600
+    {
+        return Err(Error::Storage);
+    }
+    Ok(())
+}
+
+fn now() -> Result<i64, Error> {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Storage)?
+        .as_secs();
+    i64::try_from(seconds).map_err(|_| Error::Storage)
+}
+fn username_ok(value: &str) -> bool {
+    let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    value.len() <= 64
+        && value.bytes().next().is_some_and(alnum)
+        && value.bytes().all(|b| alnum(b) || matches!(b, b'_' | b'-'))
+}
+fn password_ok(value: &str) -> bool {
+    (12..=MAX_PASSWORD).contains(&value.len()) && !value.chars().any(char::is_control)
+}
+fn random<const N: usize>() -> Result<[u8; N], Error> {
+    let mut buf = [0; N];
+    getrandom::fill(&mut buf).map_err(|_| Error::Storage)?;
+    Ok(buf)
+}
+fn verifier(password: &str) -> Result<String, Error> {
+    if !password_ok(password) {
+        return Err(Error::Password);
+    }
+    let salt = SaltString::encode_b64(&random::<16>()?).map_err(|_| Error::Storage)?;
+    Argon2::new(
+        Algorithm::Argon2id,
+        Version::V0x13,
+        Params::new(MEMORY, ITERATIONS, LANES, Some(32)).map_err(|_| Error::Storage)?,
+    )
+    .hash_password(password.as_bytes(), &salt)
+    .map(|p| p.to_string())
+    .map_err(|_| Error::Storage)
+}
+pub(crate) fn dummy_verifier() -> Result<String, Error> {
+    verifier(&URL_SAFE_NO_PAD.encode(random::<32>()?))
+}
+fn verify(password: &str, hash: &str) -> Result<bool, Error> {
+    if hash.len() > 128 {
+        return Err(Error::Storage);
+    }
+    let parsed = PasswordHash::new(hash).map_err(|_| Error::Storage)?;
+    if parsed.algorithm.as_str() != "argon2id"
+        || parsed.version != Some(19)
+        || parsed.params.get_decimal("m") != Some(MEMORY)
+        || parsed.params.get_decimal("t") != Some(ITERATIONS)
+        || parsed.params.get_decimal("p") != Some(LANES)
+        || parsed.hash.is_none_or(|h| h.len() != 32)
+    {
+        return Err(Error::Storage);
+    }
+    match Argon2::default().verify_password(password.as_bytes(), &parsed) {
+        Ok(()) => Ok(true),
+        Err(argon2::password_hash::Error::Password) => Ok(false),
+        Err(_) => Err(Error::Storage),
+    }
+}
+fn digest(token: &str) -> Option<[u8; 32]> {
+    if token.len() != 43 {
+        return None;
+    }
+    let decoded = URL_SAFE_NO_PAD.decode(token).ok()?;
+    if decoded.len() != 32 {
+        return None;
+    }
+    Some(Sha256::digest(decoded).into())
+}
+
+impl Accounts {
+    /// The first account can only be created by the OS owner, not over HTTP.
+    pub fn bootstrap(dir: &Path, username: &str, password: &str) -> Result<(), Error> {
+        validate_dir(dir)?;
+        if !username_ok(username) {
+            return Err(Error::Username);
+        }
+        match fs::symlink_metadata(dir.join(DB)) {
+            Ok(_) => return Err(Error::Exists),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(_) => return Err(Error::Storage),
+        }
+        let hash = verifier(password)?;
+        let staged = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .tempfile_in(dir)?;
+        let mut conn = connect(staged.path())?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.pragma_update(None, "application_id", APP_ID)?;
+        tx.pragma_update(None, "user_version", VERSION)?;
+        tx.execute_batch("CREATE TABLE accounts (
+            username TEXT PRIMARY KEY NOT NULL, verifier TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('board_viewer','activity_reader','account_admin')),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), generation INTEGER NOT NULL DEFAULT 0
+        ); CREATE TABLE sessions (
+            digest BLOB PRIMARY KEY NOT NULL CHECK(length(digest)=32),
+            username TEXT NOT NULL REFERENCES accounts(username), expires_at INTEGER NOT NULL
+        ); CREATE INDEX session_account ON sessions(username, expires_at);")?;
+        tx.execute(
+            "INSERT INTO accounts(username,verifier,role) VALUES(?1,?2,?3)",
+            params![username, hash, Role::AccountAdmin.name()],
+        )?;
+        tx.commit()?;
+        drop(conn);
+        staged.as_file().sync_all()?;
+        let installed = staged.persist_noclobber(dir.join(DB)).map_err(|e| {
+            if e.error.kind() == io::ErrorKind::AlreadyExists {
+                Error::Exists
+            } else {
+                Error::Storage
+            }
+        })?;
+        private_file(&installed.metadata()?)?;
+        File::open(dir)?.sync_all()?;
+        Ok(())
+    }
+
+    pub fn open(dir: &Path) -> Result<Self, Error> {
+        let result = Self(dir.to_path_buf());
+        result.connection()?;
+        Ok(result)
+    }
+    fn connection(&self) -> Result<Connection, Error> {
+        validate_dir(&self.0)?;
+        for name in [
+            "accounts.sqlite3-journal",
+            "accounts.sqlite3-wal",
+            "accounts.sqlite3-shm",
+        ] {
+            match fs::symlink_metadata(self.0.join(name)) {
+                Ok(md) if name.ends_with("-journal") => private_file(&md)?,
+                Ok(_) => return Err(Error::Storage), // We do not use WAL for this store.
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(_) => return Err(Error::Storage),
+            }
+        }
+        let path = self.0.join(DB);
+        let mut file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)?;
+        private_file(&file.metadata()?)?;
+        let mut header = [0_u8; 100];
+        file.read_exact(&mut header)?;
+        if &header[..16] != b"SQLite format 3\0"
+            || header[18..20] != [1, 1]
+            || header[60..64] != VERSION.to_be_bytes()
+            || header[68..72] != APP_ID.to_be_bytes()
+        {
+            return Err(Error::Storage);
+        }
+        connect(&path)
+    }
+
+    pub(crate) fn login(
+        &self,
+        username: &str,
+        password: &str,
+        dummy: &str,
+        previous: Option<&str>,
+    ) -> Result<String, Error> {
+        if !username_ok(username) || !password_ok(password) {
+            return Err(Error::Credentials);
+        }
+        let mut conn = self.connection()?;
+        let record: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT verifier,generation FROM accounts WHERE username=?1 AND enabled=1",
+                [username],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let verified = verify(password, record.as_ref().map_or(dummy, |(hash, _)| hash))?;
+        let (_, generation) = record.filter(|_| verified).ok_or(Error::Credentials)?;
+        let token = URL_SAFE_NO_PAD.encode(random::<32>()?);
+        let hash = digest(&token).ok_or(Error::Storage)?;
+        // A change concurrent with Argon2 verification invalidates the credential
+        // snapshot. The compare and insertion share the same write transaction.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let time = now()?;
+        tx.execute("DELETE FROM sessions WHERE expires_at <= ?1", [time])?;
+        if tx.execute(
+            "INSERT INTO sessions(digest,username,expires_at)
+            SELECT ?1,username,?2 FROM accounts WHERE username=?3 AND enabled=1 AND generation=?4",
+            params![&hash[..], time + TTL, username, generation],
+        )? != 1
+        {
+            return Err(Error::Credentials);
+        }
+        if let Some(previous) = previous.and_then(digest) {
+            tx.execute("DELETE FROM sessions WHERE digest=?1", [&previous[..]])?;
+        }
+        // Bound durable state without evicting unrelated users. Retain the
+        // just-minted session even when several logins occurred in one second.
+        tx.execute(
+            "DELETE FROM sessions WHERE username=?1 AND digest != ?2 AND digest NOT IN (
+            SELECT digest FROM sessions WHERE username=?1 AND digest != ?2
+            ORDER BY expires_at DESC, rowid DESC LIMIT ?3)",
+            params![username, &hash[..], MAX_SESSIONS - 1],
+        )?;
+        tx.commit()?;
+        Ok(token)
+    }
+
+    pub(crate) fn identify(&self, token: &str) -> Result<Option<Identity>, Error> {
+        let Some(hash) = digest(token) else {
+            return Ok(None);
+        };
+        self.connection()?
+            .query_row(
+                "SELECT a.username,a.role FROM sessions s JOIN accounts a ON a.username=s.username
+            WHERE s.digest=?1 AND s.expires_at>?2 AND a.enabled=1",
+                params![&hash[..], now()?],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?
+            .map(|(username, role)| {
+                Ok(Identity {
+                    username,
+                    role: Role::parse(&role)?,
+                })
+            })
+            .transpose()
+    }
+
+    pub(crate) fn logout(&self, token: &str) -> Result<bool, Error> {
+        let Some(hash) = digest(token) else {
+            return Ok(false);
+        };
+        Ok(self.connection()?.execute(
+            "DELETE FROM sessions WHERE digest=?1 AND expires_at>?2",
+            params![&hash[..], now()?],
+        )? == 1)
+    }
+
+    pub(crate) fn roster(&self, token: &str) -> Result<Vec<Account>, Error> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        let hash = digest(token).ok_or(Error::Credentials)?;
+        let role: Option<String> = tx
+            .query_row(
+                "SELECT a.role FROM sessions s JOIN accounts a ON a.username=s.username
+            WHERE s.digest=?1 AND s.expires_at>?2 AND a.enabled=1",
+                params![&hash[..], now()?],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let role = role.ok_or(Error::Credentials)?;
+        if role != Role::AccountAdmin.name() {
+            return Err(Error::Forbidden);
+        }
+        roster(&tx)
+    }
+
+    pub fn list(&self, operator: &str, password: &str) -> Result<Vec<Account>, Error> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction()?;
+        check_admin(&tx, operator, password)?;
+        roster(&tx)
+    }
+
+    pub fn change(
+        &self,
+        operator: &str,
+        admin_password: &str,
+        username: &str,
+        change: Change<'_>,
+    ) -> Result<(), Error> {
+        if !username_ok(username) {
+            return Err(Error::Username);
+        }
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        check_admin(&tx, operator, admin_password)?;
+        if let Change::Create(role, password) = change {
+            let count: u32 = tx.query_row("SELECT count(*) FROM accounts", [], |row| row.get(0))?;
+            if count >= MAX_ACCOUNTS {
+                return Err(Error::Exists);
+            }
+            let hash = verifier(password)?;
+            if tx.execute("INSERT INTO accounts(username,verifier,role) VALUES(?1,?2,?3) ON CONFLICT(username) DO NOTHING", params![username, hash, role.name()])? != 1 {
+                return Err(Error::Exists);
+            }
+        } else {
+            let updated = match change {
+                Change::Create(..) => unreachable!(),
+                Change::Role(role) => tx.execute(
+                    "UPDATE accounts SET role=?2 WHERE username=?1",
+                    params![username, role.name()],
+                )?,
+                Change::Password(password) => tx.execute(
+                    "UPDATE accounts SET verifier=?2 WHERE username=?1",
+                    params![username, verifier(password)?],
+                )?,
+                Change::Enable(enabled) => tx.execute(
+                    "UPDATE accounts SET enabled=?2 WHERE username=?1",
+                    params![username, enabled],
+                )?,
+                Change::Revoke => tx.execute(
+                    "UPDATE accounts SET generation=generation WHERE username=?1",
+                    [username],
+                )?,
+            };
+            if updated != 1 {
+                return Err(Error::Missing);
+            }
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM accounts WHERE role='account_admin' AND enabled=1)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(Error::LastAdmin);
+            }
+            tx.execute(
+                "UPDATE accounts SET generation=generation+1 WHERE username=?1",
+                [username],
+            )?;
+            tx.execute("DELETE FROM sessions WHERE username=?1", [username])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn connect(path: &Path) -> Result<Connection, Error> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", true)?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    Ok(conn)
+}
+fn roster(conn: &Connection) -> Result<Vec<Account>, Error> {
+    let mut stmt =
+        conn.prepare("SELECT username,role,enabled FROM accounts ORDER BY username LIMIT ?1")?;
+    stmt.query_map([MAX_ACCOUNTS], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?))
+    })?
+    .map(|row| {
+        let (username, role, enabled) = row?;
+        Ok(Account {
+            identity: Identity {
+                username,
+                role: Role::parse(&role)?,
+            },
+            enabled,
+        })
+    })
+    .collect()
+}
+fn check_admin(conn: &Connection, username: &str, password: &str) -> Result<(), Error> {
+    if !username_ok(username) || !password_ok(password) {
+        return Err(Error::Forbidden);
+    }
+    let hash: Option<String> = conn.query_row("SELECT verifier FROM accounts WHERE username=?1 AND enabled=1 AND role='account_admin'", [username], |r| r.get(0)).optional()?;
+    match hash {
+        Some(hash) if verify(password, &hash)? => Ok(()),
+        _ => Err(Error::Forbidden),
+    }
+}

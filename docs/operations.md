@@ -208,9 +208,9 @@ reconnect and reconcile state before retrying work.
 
 ## HTTP access
 
-`soulsteads-workboard web` serves the embedded dashboard and HTTP API. Every `/api` endpoint
-requires `Authorization: Bearer <api_key>` for an active registered agent. Missing,
-invalid and revoked keys return 401. The key determines the actor for mutations.
+`soulsteads-workboard web` serves the embedded dashboard and HTTP API. The agent
+API requires `Authorization: Bearer <api_key>` for an active registered agent.
+Missing, invalid and revoked keys return 401. The key determines the actor for mutations.
 Keys grant board-wide coordination access in the trusted agent pool, not only
 access to assigned issues. The web workspace uses those same commands for project
 and sprint planning, issue edits and transitions, assignment, comments, links,
@@ -231,7 +231,7 @@ must compare submitted digests with the actual files and check their behavior.
 | --- | --- |
 | `GET /` | Dashboard assets/login shell; no board data until authenticated |
 | `GET /api/schema` | Complete command JSON Schema for remote discovery |
-| `GET /api/session` | Authenticated agent identity |
+| `GET /api/session` | Agent identity, configured board-viewer role, or signed-in local board-viewer identity |
 | `GET /api/overview?project=AG` | Consistent project snapshot; projects, agents, issues, sprints, recent activity, server clock; defaults to the first project |
 | `GET /api/activity?project=AG&before=123` | Newest-first activity page, scoped to project issue/sprint/project changes and global agent registry changes |
 | `GET /api/issues/AG-1` | Issue, links, blockers, children, recent comments and history |
@@ -260,6 +260,80 @@ Policy, `nosniff` and no referrer forwarding. The UI renders issue/comment text 
 text, never HTML, including metadata and event snapshots. API keys live in the
 browser tab's session storage, never URLs. They are removed on sign-out or 401.
 Use HTTPS when making the service accessible beyond localhost.
+
+### Named local human accounts (opt-in)
+
+Local accounts have exactly one role. They are separate from agents even when
+the names match. Human sessions cannot run commands, edit board data, open the
+event stream, or administer agent keys or webhooks. Existing agent, `wbv_`, and
+`wba_` key behavior is unchanged.
+
+| Local CLI role | Browser permission |
+| --- | --- |
+| `board-viewer` | Existing read-only dashboard: project snapshots, project activity, issue details, comments and history, with existing observer redaction. The dashboard polls instead of opening an event stream. |
+| `activity-reader` | The global event metadata projection at `/api/human/activity` (no event payloads or board detail routes). |
+| `account-admin` | Account names, roles and enabled status at `/api/human/accounts`. Account changes require the protected local CLI. This role does not imply board or activity access. |
+
+Run bootstrap locally as the same OS user that will run Workboard. Use a new
+absolute, owner-only `0700` directory with no symlink or group/other-writable
+ancestors. Do not point it at a shared `/tmp` path or the board database itself.
+Use a non-echoing password prompt or a private secret source. Passwords are
+read from stdin, never command arguments; CLI usernames are lowercase ASCII
+with digits, `_` and `-` (1–64 bytes, starting with a letter or digit).
+Passwords are 12–256 UTF-8 bytes without control characters.
+
+```sh
+auth_dir="$HOME/.workboard-human"
+mkdir -m 700 "$auth_dir"
+systemd-ask-password 'First Workboard administrator password:' |
+  soulsteads-workboard --human-auth-dir "$auth_dir" accounts bootstrap operator
+
+{
+  systemd-ask-password 'Workboard administrator password:' &&
+    systemd-ask-password 'Password for reader:'
+} | soulsteads-workboard --human-auth-dir "$auth_dir" \
+      accounts --as operator create reader board-viewer
+
+soulsteads-workboard --db /absolute/path/to/workboard.sqlite3 \
+  --human-auth-dir "$auth_dir" web --listen 127.0.0.1:7878 \
+  --human-origin https://board.example.org
+```
+
+Human sign-in requires a dedicated HTTPS hostname. Open `https://board.example.org`
+and choose **Sign in with a local account**. Terminate TLS at a local reverse proxy
+and preserve the public `Host` and browser `Origin`. The configured origin must be
+canonical and have no trailing slash. Do not share the hostname with other apps,
+even on a different port: browser cookies are scoped to hosts, not ports. Do not
+expose the backend directly or log credentials, cookies, or request bodies.
+Forwarded headers are not used for authentication.
+
+For disposable local development only, `web --human-dev-allow-http-loopback`
+can replace `--human-origin`. Open the exact numeric loopback URL printed by
+Workboard. Chromium can accept **and send Secure cookies** on HTTP loopback, and
+another listener on the same host at a different port can receive them. This mode
+assumes all local listeners on that loopback hostname are trusted; never use it
+with real accounts or data. The two flags cannot be combined. The installer and
+generated systemd unit do not configure human sign-in.
+
+`accounts --as USER` supports `list`, `create`, `set-role`, `set-password`,
+`disable`, `enable`, and `revoke-sessions`. Pipe the enabled administrator's
+password for all operations; `create` and `set-password` take a second line
+with the target's new password. `--api-key` and `WORKBOARD_API_KEY` are not
+accepted for account administration. Bootstrap never replaces an existing
+store and is not available over HTTP. The last enabled administrator cannot
+be disabled or demoted; provision a second administrator for recovery.
+
+The separate `0600` SQLite account database stores salted Argon2id verifiers
+and session token digests, not raw credentials. Browser cookies are Secure,
+HttpOnly and SameSite=Strict. Sessions expire after eight hours and survive
+server restart until expiry or revocation. A tab keeps a nonsecret session binding
+for reloads; a cookie from a replacement sign-in in another tab does not grant
+that tab reads or sign-out. A stale tab must sign in again. Logout revokes only
+the matching session. Role and password changes, disabling an account and `revoke-sessions` revoke
+all its sessions. The limit is eight sessions per account and 256 accounts per
+store. The listener limits password verification concurrency and sign-in attempts;
+rate limiting is process-local and shared, not per username. Protect the OS user,
+database and backups as authentication authority; an OS administrator is trusted.
 
 ## Quickstart options
 

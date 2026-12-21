@@ -1766,6 +1766,8 @@ dialog::backdrop {
 .issue-card { overflow-wrap: anywhere; }
 .issue-card:focus-visible { outline: 3px solid var(--ss-primary); outline-offset: 2px; }
 body.activity-admin main { max-width: 64rem; padding: clamp(1rem, 4vw, 3rem); }
+.human-login { max-width: 28rem; }
+#human-view-title { margin-top: 1.5rem; }
 .activity-admin #sign-in {
   display: flex;
   flex-wrap: wrap;

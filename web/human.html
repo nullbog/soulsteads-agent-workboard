@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Local sign-in · Agent Workboard</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="stylesheet" href="/styles.css">
+    <script src="/human.js" defer></script>
+  </head>
+  <body class="activity-admin">
+    <main>
+      <p class="eyebrow">SOULSTEADS · AGENT WORKBOARD</p>
+      <h1>Local Workboard account</h1>
+      <noscript><p>Enable JavaScript to sign in.</p></noscript>
+      <form id="human-login" class="auth-form management-panel human-login" action="/api/human/login" method="post" hidden>
+        <h2>Sign in</h2>
+        <label for="human-username">Username</label>
+        <input id="human-username" name="username" autocomplete="username" required maxlength="64" pattern="[a-z0-9][a-z0-9_\-]{0,63}" spellcheck="false" autocapitalize="none">
+        <label for="human-password">Password</label>
+        <input id="human-password" name="password" type="password" autocomplete="current-password" required maxlength="256">
+        <button type="submit">Sign in</button>
+      </form>
+      <p id="human-error" class="error-banner" role="alert" hidden></p>
+      <section id="human-view" hidden>
+        <p id="human-identity"></p>
+        <button id="human-logout" type="button" class="management-secondary">Sign out</button>
+        <h2 id="human-view-title"></h2>
+        <p id="human-view-help"></p>
+        <p id="human-status" role="status"></p>
+        <ul id="human-rows" class="event-list"></ul>
+        <button id="human-older" type="button" class="load-more" hidden>Load older events</button>
+      </section>
+      <p><a href="/">Back to Workboard</a></p>
+    </main>
+  </body>
+</html>

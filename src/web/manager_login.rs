@@ -424,16 +424,54 @@ mod tests {
         let key = format!("wbv_{}", "ab".repeat(32));
         let view = BoardViewer(Some(format!("{:x}", Sha256::digest(key.as_bytes()))));
         let launch = Launch::new(4020, "http://127.0.0.1:7310", view.clone()).unwrap();
-        let dir = tempfile::tempdir().unwrap();
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let uid = unsafe { libc::geteuid() };
+        let trusted = temp.ancestors().all(|ancestor| {
+            let md = ancestor.metadata().unwrap();
+            (md.uid() == uid || md.uid() == 0) && md.mode() & 0o022 == 0
+        });
+        // The named-account store rejects writable ancestors, including sticky /tmp.
+        let parent = if trusted {
+            temp
+        } else {
+            PathBuf::from(std::env::var_os("HOME").unwrap())
+                .canonicalize()
+                .unwrap()
+        };
+        let dir = tempfile::tempdir_in(parent).unwrap();
         let store = crate::Store::open(dir.path().join("board.db")).unwrap();
         let db = Arc::new(Mutex::new(store));
+        let accounts_dir = dir.path().join("humans");
+        std::fs::create_dir(&accounts_dir).unwrap();
+        std::fs::set_permissions(&accounts_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::accounts::Accounts::bootstrap(&accounts_dir, "owner", "synthetic local phrase")
+            .unwrap();
+        let accounts = crate::accounts::Accounts::open(&accounts_dir).unwrap();
+        let human = super::super::human::Human::new(
+            accounts,
+            "127.0.0.1:4020".parse().unwrap(),
+            None,
+            true,
+        )
+        .unwrap();
         let app = super::super::router_with_manager(
             db,
             Arc::new(super::super::Hub::new()),
             super::super::ActivityAdmin(None),
             view,
+            Some(human),
             Some(launch.clone()),
         );
+        let index = app
+            .clone()
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(index.status(), 200);
+        let index = to_bytes(index.into_body(), usize::MAX).await.unwrap();
+        let index = std::str::from_utf8(&index).unwrap();
+        assert!(index.contains(VIEWER_MARK));
+        assert!(index.contains("<body data-human-auth>"));
         let issuer = launch.issuer();
         for invalid in ["wb_", "wba_"] {
             let response = issuer

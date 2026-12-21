@@ -87,6 +87,7 @@ let managerSession = "";
 const managerLogin = Boolean(document.querySelector('meta[name="workboard-manager-login"]'));
 let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
+let humanViewer = null;
 let authVersion = 0;
 let selectedProject = params.get("project") || "";
 let selectedSprint = params.get("sprint") || "";
@@ -289,21 +290,26 @@ function connection(ok, text) {
   $("#connection").textContent = text;
   $("#connection-dot").classList.toggle("offline", !ok);
 }
-async function api(path, key = token, admin = adminSession) {
+async function api(path, key = token, admin = adminSession, binding = humanViewer?.binding) {
   const timeout = AbortSignal.timeout(15000);
   const route = admin ? `/api/admin${path.slice("/api".length)}` : path;
+  const credential = admin ? admin.key : key;
   const response = await fetch(route, {
-    headers: { Authorization: `Bearer ${admin ? admin.key : key}` },
+    headers: credential ? { Authorization: `Bearer ${credential}` }
+      : binding ? { "X-Workboard-Session-Binding": binding } : {},
     cache: "no-store",
-    ...(admin ? { credentials: "omit", redirect: "error" } : {}),
+    credentials: credential ? "omit" : "same-origin",
+    redirect: "error",
     signal: admin ? AbortSignal.any([admin.controller.signal, timeout]) : timeout,
   });
-  if (response.status === 401 || (admin && response.status === 403)) {
+  if (response.status === 401 || ((admin || binding) && response.status === 403)) {
     const error = new Error(
       admin ? "The activity administrator key is invalid or access is disabled."
-        : "This Workboard key is invalid, revoked, or disabled.",
+        : key ? "This Workboard key is invalid, revoked, or disabled."
+          : "Your local account session is no longer valid.",
     );
     error.unauthorized = true;
+    if (!credential && binding && humanViewer?.binding === binding) authPrompt(error.message);
     throw error;
   }
   if (!response.ok) {
@@ -332,7 +338,8 @@ function syncManagementAccess() {
   $("#planning-forms").hidden = !canManage;
   $("#read-only-hint").hidden = canManage || !token || Boolean(adminSession);
   $("#access-mode").textContent = canManage ? "CAN EDIT" : "READ ONLY";
-  if (!adminSession) $("#observer-mode").textContent = canManage ? `Signed in as ${writerAgent.id}` : "Observer mode";
+  if (!adminSession) $("#observer-mode").textContent = canManage ? `Signed in as ${writerAgent.id}`
+    : humanViewer ? `Signed in as ${humanViewer.username}` : "Observer mode";
 }
 async function discoverWriter(version = authVersion) {
   const credential = token;
@@ -554,6 +561,8 @@ function authPrompt(message = "") {
   stopStream();
   token = "";
   managerSession = "";
+  humanViewer = null;
+  sessionStorage.removeItem("workboard-human-binding");
   syncManagementAccess();
   sessionStorage.removeItem("workboard-key");
   snapshot = null;
@@ -711,6 +720,7 @@ async function followEvents() {
         const response = await fetch("/api/events/stream", {
           headers: { Authorization: `Bearer ${mine}` },
           cache: "no-store",
+          credentials: "omit",
           signal: controller.signal,
         });
         // Refresh handles invalid keys, which returns the user to sign-in.
@@ -767,7 +777,7 @@ function overviewPath() {
   return `/api/overview${selectedProject ? `?project=${encodeURIComponent(selectedProject)}` : ""}`;
 }
 async function refresh(initial = null) {
-  if ((!token && !adminSession?.ready) || refreshing) return;
+  if ((!token && !adminSession?.ready && !humanViewer) || refreshing) return;
   refreshing = true;
   lastRefresh = Date.now();
   // Keep the control focusable while a background refresh is in flight.
@@ -3166,7 +3176,7 @@ createIssueDialog.addEventListener("close", () => {
 });
 $("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
 window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
-$("#sign-out").addEventListener("click", async () => {
+$("#sign-out").addEventListener("click", async (event) => {
   const version = authVersion;
   if (managerSession) {
     try {
@@ -3180,7 +3190,29 @@ $("#sign-out").addEventListener("click", async () => {
       return;
     }
   }
-  if (version === authVersion) authPrompt();
+  if (version !== authVersion) return;
+  if (!humanViewer) return authPrompt();
+  const button = event.currentTarget;
+  if (button.disabled) return;
+  const viewer = humanViewer;
+  button.disabled = true;
+  try {
+    const response = await fetch("/api/human/logout", {
+      method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(15000),
+      headers: { "X-Workboard-Session-Binding": viewer.binding },
+    });
+    if (viewer !== humanViewer) return;
+    if (response.status === 401 || response.status === 403) return authPrompt("Your local account session is no longer valid.");
+    if (!response.ok) throw new Error();
+    authPrompt();
+    location.replace("/human");
+  } catch {
+    if (viewer !== humanViewer) return;
+    $("#error").textContent = "Sign-out could not be confirmed. Try again.";
+    $("#error").hidden = false;
+  } finally {
+    button.disabled = false;
+  }
 });
 $("#choose-available-project").addEventListener("click", () => $("#project").focus());
 $("#project").addEventListener("change", () => { $("#project-link-recovery").hidden = true; });
@@ -3385,6 +3417,24 @@ setInterval(updateLeases, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
+async function restoreBoardViewer() {
+  const version = authVersion;
+  const binding = sessionStorage.getItem("workboard-human-binding");
+  if (!binding) return authPrompt();
+  try {
+    const { human } = await api("/api/session", "", null, binding);
+    if (version !== authVersion) return;
+    if (human?.role === "board_viewer") {
+      humanViewer = { ...human, binding };
+      return refresh();
+    }
+  } catch {
+    // Not signed in as a board viewer; leave other credentials untouched.
+  }
+  if (version === authVersion) authPrompt();
+}
+const hasLocalAccounts = document.body.hasAttribute("data-human-auth");
+$("#local-account-option").hidden = !hasLocalAccounts;
 async function connectDashboard() {
   const version = authVersion;
   if (managerLogin) {
@@ -3400,6 +3450,7 @@ async function connectDashboard() {
           if (identity.role === "board_viewer") {
             token = managerSession = session;
             sessionStorage.removeItem("workboard-key");
+            sessionStorage.removeItem("workboard-human-binding");
             applyIdentity(identity, version);
             return refresh();
           }
@@ -3411,6 +3462,7 @@ async function connectDashboard() {
   }
   if (version !== authVersion) return;
   if (token) return refresh();
+  if (hasLocalAccounts) return restoreBoardViewer();
   authPrompt();
 }
 connectDashboard();
