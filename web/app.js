@@ -553,7 +553,7 @@ function authPrompt(message = "") {
   snapshot = null;
   signature = "";
   refreshing = false;
-  $("#refresh").disabled = false;
+  $("#refresh").removeAttribute("aria-disabled");
   detailVersion++;
   detailKey = null;
   detailSubmission = null;
@@ -764,7 +764,8 @@ async function refresh(initial = null) {
   if ((!token && !adminSession?.ready) || refreshing) return;
   refreshing = true;
   lastRefresh = Date.now();
-  $("#refresh").disabled = true;
+  // Keep the control focusable while a background refresh is in flight.
+  $("#refresh").setAttribute("aria-disabled", "true");
   const requestedProject = selectedProject;
   const requestedAuth = authVersion;
   try {
@@ -869,7 +870,7 @@ async function refresh(initial = null) {
   } finally {
     if (authVersion === requestedAuth) {
       refreshing = false;
-      $("#refresh").disabled = false;
+      $("#refresh").removeAttribute("aria-disabled");
     }
   }
 }
@@ -3150,6 +3151,7 @@ $("#sign-out").addEventListener("click", () => authPrompt());
 $("#choose-available-project").addEventListener("click", () => $("#project").focus());
 $("#project").addEventListener("change", () => { $("#project-link-recovery").hidden = true; });
 $("#refresh").addEventListener("click", () => {
+  if (refreshing) return;
   if (adminSession && view === "activity") loadAdminActivity(adminSession);
   else refresh();
 });
