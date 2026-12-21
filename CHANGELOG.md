@@ -7,7 +7,7 @@
 - Validate installed first-run behavior, durable SQLite state, and the dashboard after restart.
 - Keep existing Linux service bootstrap and Apple Silicon local archive workflows available.
 
-## 0.4.0 (unreleased)
+## 0.4.0
 
 Changes since [v0.3.0](https://github.com/soulsteads/soulsteads-agent-workboard/releases/tag/v0.3.0).
 
