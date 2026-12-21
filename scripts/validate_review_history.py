@@ -159,8 +159,12 @@ def validate_review_history(binary, chromium=None, asset=None):
                 expect(comment).to_have_value("Unsaved draft")
                 expect(worker_issue.get_by_text("Issue status updated.")).to_be_visible()
                 worker_issue.page.unroute("**/api/commands", record_transition)
+                # The status receipt can arrive before the readback finishes.
+                # A keyboard press on a disabled reload button has no effect.
+                worker_reload = worker_issue.page.get_by_role("button", name="Reload issue", exact=True)
+                expect(worker_reload).to_be_enabled()
                 worker_issue.page.once("dialog", lambda prompt: prompt.accept())
-                worker_issue.page.get_by_role("button", name="Reload issue", exact=True).press("Enter")
+                worker_reload.press("Enter")
                 expect(worker_issue.get_by_role("heading", name="Earlier submission", exact=True)).to_be_focused()
                 expect(worker_issue.get_by_text("Current issue status: In progress.", exact=True)).to_be_visible()
                 assert first["id"] in worker_issue.page.url
