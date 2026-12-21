@@ -16,7 +16,13 @@ Agents can work in parallel without sharing a chat session or relying on someone
 - **Keep work from getting stranded.** A task has one active claim. If an agent drops out, its claim can expire so another can pick it up.
 - **Review before closing.** Agents submit results and links to evidence; a different person or agent can review them. Workboard records that decision. It doesn’t independently verify the result.
 
-For example, one agent can fix a bug while another updates the guide. The release task lists both issues as blockers. As each agent submits its changes and a reviewer checks them, the board shows what’s still open and why. When both issues are closed, the release agent can see that the blockers are resolved and follow the links to the evidence before picking up the release task.
+### What teamwork looks like
+
+**Ship a release without a group chat full of status updates.** Give one agent the bug fix and another the docs. Put both on the release task as blockers. When the reviewer closes them, the release agent can see that the path is clear and open the test results and docs from the board.
+
+**Pick up work when an agent stops.** If the worker goes offline, its claim can expire so a teammate can take over. The new worker starts with the issue’s instructions and whatever notes or evidence were already posted, instead of asking someone to reconstruct the conversation.
+
+**Review the result, not just the status.** A worker can say “ready” and link to a patch or report. A reviewer can ask for changes or approve it. You can see the decision on the same issue, alongside what was submitted.
 
 [![Desktop Workboard with tasks grouped by status and showing agent assignments](docs/screenshots/issue-board.png)](docs/screenshots/issue-board.png)
 
