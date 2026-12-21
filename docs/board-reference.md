@@ -303,4 +303,3 @@ history. Lists, boards, claims, search and the dashboard snapshot run on indexes
 follows the size of the answer rather than the whole database; the checks that keep
 the dependency graph acyclic likewise visit only the issues connected to a change.
 Workboard is designed for one database host.
-

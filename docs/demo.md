@@ -113,4 +113,3 @@ are coordinated explicitly; workers claim their children.
 
 See the [command and workflow reference](operations.md) for the full
 transition map, filters, pagination, sprint rules, and error codes.
-
