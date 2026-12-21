@@ -51,7 +51,7 @@ jobs:
           RUSTUP_TOOLCHAIN: 1.100.0
         with:
           workspaces: . -> .ci-macos-release-target
-          key: workboard-release-aarch64-apple-darwin-${{ hashFiles('Cargo.lock') }}
+          key: workboard-release-aarch64-apple-darwin
           cache-bin: 'false'
           cache-workspace-crates: 'false'
           save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
