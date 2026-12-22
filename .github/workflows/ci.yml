@@ -78,3 +78,25 @@ jobs:
           grep -F '"key":"QA"' <<< "$projects"
           test -f "$db"
           printf 'Verified macOS archive and disposable Workboard database.\n'
+
+  published-bash-installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned published archive and exercise first use
+        shell: bash
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/published-install.XXXXXXXX")
+          trap 'rm -rf -- "$scratch"' EXIT
+          export HOME="$scratch"
+          export SOULSTEADS_BIN_DIR="$HOME/.local/bin"
+          unset WORKBOARD_API_KEY WORKBOARD_ACTOR
+          cat scripts/install-release.sh | bash
+          binary="$SOULSTEADS_BIN_DIR/soulsteads-workboard"
+          "$binary" --version | grep -F '0.5.0'
+          python3 -B tests/release_install_smoke.py "$binary"
