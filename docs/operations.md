@@ -269,7 +269,7 @@ On Linux x86-64, this shortcut also downloads a compatible release if a
 supported executable is not installed:
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service
 ```
 
 The installer verifies that the Workboard process owns its localhost
