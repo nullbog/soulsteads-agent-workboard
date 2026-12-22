@@ -25,6 +25,9 @@ use std::{
 };
 use tokio::sync::watch;
 
+#[cfg(unix)]
+mod manager_login;
+
 /// How often a stream re-checks the log for writes made by other processes.
 const STREAM_POLL: Duration = Duration::from_secs(1);
 
@@ -134,6 +137,65 @@ fn router_with_access(
     admin: ActivityAdmin,
     viewer: BoardViewer,
 ) -> Router {
+    #[cfg(unix)]
+    {
+        router_with_manager(db, hub, admin, viewer, None)
+    }
+    #[cfg(not(unix))]
+    {
+        build_router(db, hub, admin, viewer)
+    }
+}
+
+#[cfg(unix)]
+fn router_with_manager(
+    db: Database,
+    hub: Arc<Hub>,
+    admin: ActivityAdmin,
+    viewer: BoardViewer,
+    launch: Option<manager_login::Launch>,
+) -> Router {
+    use axum::http::Method;
+    let app = build_router(db, hub, admin, viewer);
+    let Some(launch) = launch else {
+        return app;
+    };
+    let launch_for_request = launch.clone();
+    let read_only = ["/api/session", "/api/overview", "/api/activity"];
+    // Translate only the allowlisted GET routes after the regular router has
+    // selected its dashboard middleware. Agent and admin routes are unchanged.
+    app.merge(launch.browser())
+        .layer(middleware::from_fn(
+            move |mut req: axum::extract::Request, next: Next| {
+                let launch = launch_for_request.clone();
+                async move {
+                    let path = req.uri().path();
+                    let index = req.method() == Method::GET && path == "/";
+                    if req.method() == Method::GET
+                        && (read_only.contains(&path) || path.starts_with("/api/issues/"))
+                        && launch.accepts(req.headers())
+                    {
+                        req.extensions_mut().insert(ManagerViewer);
+                    }
+                    if index {
+                        return asset(
+                            "text/html; charset=utf-8",
+                            launch.index(include_str!("../web/index.html")),
+                        )
+                        .into_response();
+                    }
+                    next.run(req).await
+                }
+            },
+        ))
+        .layer(middleware::from_fn(headers))
+}
+
+#[cfg(unix)]
+#[derive(Clone)]
+struct ManagerViewer;
+
+fn build_router(db: Database, hub: Arc<Hub>, admin: ActivityAdmin, viewer: BoardViewer) -> Router {
     // Keep the configured viewer credential off agent-only command routes.
     let agent_api = Router::new()
         .route(
@@ -220,7 +282,7 @@ fn router_with_access(
         .layer(Extension(hub))
         .layer(middleware::from_fn(headers))
 }
-fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
+fn asset(content_type: &'static str, body: impl IntoResponse) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, content_type)], body)
 }
 async fn headers(request: axum::extract::Request, next: Next) -> Response {
@@ -254,6 +316,11 @@ async fn authenticate_dashboard(
     mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
+    #[cfg(unix)]
+    if request.extensions().get::<ManagerViewer>().is_some() {
+        request.extensions_mut().insert(Session::BoardViewer);
+        return next.run(request).await;
+    }
     if configured_key_matches(viewer.0.as_deref(), "wbv_", request.headers()) {
         request.extensions_mut().insert(Session::BoardViewer);
         next.run(request).await
@@ -540,9 +607,38 @@ pub async fn serve(store: Store, address: SocketAddr) -> std::io::Result<()> {
     );
     let db = Arc::new(Mutex::new(store));
     let hub = Arc::new(Hub::new());
-    let delivery = tokio::spawn(crate::webhooks::run(db.clone(), hub.subscribe()));
-    let closing = hub.clone();
-    let result = axum::serve(listener, shared_router(db, hub))
+    #[cfg(unix)]
+    let (app, issuer) = {
+        let viewer = BoardViewer(std::env::var("WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256").ok());
+        let (launch, issuer) =
+            match manager_login::Launch::configure(listener.local_addr()?, viewer.clone())? {
+                Some((launch, socket)) => {
+                    let router = launch.issuer();
+                    (
+                        Some(launch),
+                        Some(tokio::spawn(
+                            async move { axum::serve(socket, router).await },
+                        )),
+                    )
+                }
+                None => (None, None),
+            };
+        (
+            router_with_manager(
+                db.clone(),
+                hub.clone(),
+                ActivityAdmin(std::env::var("WORKBOARD_ACTIVITY_ADMIN_KEY_SHA256").ok()),
+                viewer,
+                launch,
+            ),
+            issuer,
+        )
+    };
+    #[cfg(not(unix))]
+    let app = shared_router(db.clone(), hub.clone());
+    let delivery = tokio::spawn(crate::webhooks::run(db, hub.subscribe()));
+    let closing = hub;
+    let result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
             // Open event streams would otherwise keep the server from stopping.
@@ -550,6 +646,11 @@ pub async fn serve(store: Store, address: SocketAddr) -> std::io::Result<()> {
         })
         .await;
     delivery.abort();
+    #[cfg(unix)]
+    if let Some(issuer) = issuer {
+        issuer.abort();
+        let _ = issuer.await;
+    }
     result
 }
 

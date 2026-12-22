@@ -1,0 +1,10 @@
+# Open Workboard from Agent Manager
+
+This optional same-host integration opens the Workboard dashboard as a **read-only viewer**. It does not grant an agent identity, command access, or activity administration. Use an ordinary agent key for editing. It requires a compatible build of Agent Manager and Workboard; the published releases may not include it yet.
+
+1. Run Workboard and Manager as the same trusted Unix user, on different ports bound to exactly `127.0.0.1`. Use direct loopback links, not a tunnel, proxy, container boundary, or LAN address. Use an isolated browser profile if the machine is shared or runs untrusted local web services. Cookies are not isolated by port; only a short, single-use bootstrap cookie is used.
+2. Configure the existing Workboard dashboard viewer key and SHA-256 verifier. Save the actual `wbv_…` key as an API credential in Manager's Vault. Do not use an agent or activity administrator key.
+3. In Workboard's service environment set `WORKBOARD_MANAGER_ORIGIN` to Manager's exact origin (for example, `http://127.0.0.1:7310`). Set `WORKBOARD_MANAGER_SOCKET` to an absolute `launch.sock` path in a private, owner-only directory. Start Workboard; it creates an owner-only socket. Neither variable is needed for normal manual sign-in. If a crash leaves the socket behind, verify that its process is gone before removing it and restarting.
+4. Add the Workboard application in Manager with its loopback root URL and a `vault_launch` binding for `product = "workboard"`, the credential ID, and the exact socket path. Unlock Vault, then choose **Open**.
+
+The dashboard key travels only over the same-user private socket. The browser uses a one-time handoff and holds its read-only session in memory for up to 15 minutes. Sign out to close it immediately, or use **Open** again after expiry or reload. Restarting Workboard clears pending handoffs and sessions. Rotate the dashboard key and restart Workboard to revoke existing sessions; locking Manager Vault prevents new launches but does not close an already opened dashboard.

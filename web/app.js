@@ -83,6 +83,8 @@ function attentionFiltersFrom(query = new URLSearchParams()) {
     sort: attentionSorts.includes(sort) ? sort : "priority",
   };
 }
+let managerSession = "";
+const managerLogin = Boolean(document.querySelector('meta[name="workboard-manager-login"]'));
 let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
 let authVersion = 0;
@@ -551,6 +553,7 @@ function authPrompt(message = "") {
   }
   stopStream();
   token = "";
+  managerSession = "";
   syncManagementAccess();
   sessionStorage.removeItem("workboard-key");
   snapshot = null;
@@ -695,7 +698,7 @@ function stopStream() {
   clearTimeout(wakeTimer);
 }
 async function followEvents() {
-  if (!token || streamToken === token) return;
+  if (!token || token === managerSession || streamToken === token) return;
   stopStream();
   const mine = token;
   const controller = new AbortController();
@@ -3163,7 +3166,22 @@ createIssueDialog.addEventListener("close", () => {
 });
 $("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
 window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
-$("#sign-out").addEventListener("click", () => authPrompt());
+$("#sign-out").addEventListener("click", async () => {
+  const version = authVersion;
+  if (managerSession) {
+    try {
+      const response = await fetch("/login/manager/logout", {
+        method: "POST", cache: "no-store", credentials: "omit", redirect: "error",
+        headers: { Authorization: `Bearer ${managerSession}` },
+      });
+      if (!response.ok) throw new Error("logout rejected");
+    } catch {
+      if (version === authVersion) authPrompt("This tab signed out, but the managed viewer session could not be revoked. Close the browser until it expires.");
+      return;
+    }
+  }
+  if (version === authVersion) authPrompt();
+});
 $("#choose-available-project").addEventListener("click", () => $("#project").focus());
 $("#project").addEventListener("change", () => { $("#project-link-recovery").hidden = true; });
 $("#refresh").addEventListener("click", () => {
@@ -3367,5 +3385,32 @@ setInterval(updateLeases, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
-if (token) refresh();
-else authPrompt();
+async function connectDashboard() {
+  const version = authVersion;
+  if (managerLogin) {
+    try {
+      const response = await fetch("/login/manager/bootstrap", {
+        method: "POST", cache: "no-store", redirect: "error",
+      });
+      if (response.ok) {
+        const { session } = await response.json();
+        if (typeof session === "string" && /^wbs_[A-Za-z0-9_-]{43}$/.test(session)) {
+          const identity = await api("/api/session", session, null);
+          if (version !== authVersion) return;
+          if (identity.role === "board_viewer") {
+            token = managerSession = session;
+            sessionStorage.removeItem("workboard-key");
+            applyIdentity(identity, version);
+            return refresh();
+          }
+        }
+      }
+    } catch {
+      // No handoff in this browser. Keep the normal manual sign-in flow.
+    }
+  }
+  if (version !== authVersion) return;
+  if (token) return refresh();
+  authPrompt();
+}
+connectDashboard();
