@@ -263,9 +263,16 @@ Use HTTPS when making the service accessible beyond localhost.
 
 ## Quickstart options
 
-The [README quickstart](../README.md#quickstart) uses a regular Linux user
-session with systemd. Run it without sudo. The installer verifies that the
-Workboard process owns its localhost listener before enabling it at sign-in.
+The [README quickstart](../README.md#quickstart) runs in the foreground and
+doesn't need systemd. To keep running after you close the terminal, run this
+instead from a regular Linux user session with systemd, without sudo:
+
+```bash
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+```
+
+The installer verifies that the Workboard process owns its localhost
+listener before enabling it at sign-in.
 If a new service cannot start, the installer stops it without removing the
 database or replacing an existing service. Free port 7878, then rerun setup
 to use the same board and key.
@@ -274,9 +281,7 @@ The downloaded release requires
 Linux x86-64 with glibc 2.34 or newer. If a compatible Workboard executable
 is already installed, the script can use it instead.
 
-Without a systemd user session, run the same command with `--start` instead
-of `--install-service` to run Workboard in the foreground. Press Ctrl-C to
-stop it. From a checkout, run `bash install.sh` with either option,
+From a checkout, run `bash install.sh` with either option,
 or without an option to see the plan without changing anything. To review
 before running, download `install.sh` from a specific commit you trust, read
 it locally, then run it with your chosen option.

@@ -41,15 +41,17 @@ Open a finished issue to see what the worker submitted and what an independent r
 
 ## Quickstart
 
-On x86-64 Linux, start a local Workboard with one command:
+On x86-64 Linux, try Workboard from a regular terminal. No sudo needed.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
+(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --start)
 ```
 
-Open the link it prints and sign in with the key. Create an issue, then mark it ready for an agent to claim. No model, separate database server, or other Soulsteads service is needed.
+Keep that terminal open. On first setup, save the key it prints; it won't be shown again. Open the local link, enter the key in **Workboard key**, and select **Connect to workboard**. Choose **New issue** to add your first task. When you're done, press Ctrl+C in the terminal. Your board is saved and the same command opens it again.
 
-[Other install options](docs/operations.md#quickstart-options) · [Native releases](docs/native-releases.md) · [Docker or Podman](docs/containers.md)
+No model, separate database server, or other Soulsteads service is needed. To keep the board running after you close the terminal, [set it up as a user service](docs/operations.md#quickstart-options).
+
+[Native releases](docs/native-releases.md) · [Docker or Podman](docs/containers.md)
 
 <a name="json-cli"></a><a name="mcp"></a><a name="http-api"></a><a name="agent-skill"></a><a name="the-agent-work-loop"></a>
 
