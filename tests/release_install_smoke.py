@@ -23,7 +23,9 @@ with tempfile.TemporaryDirectory(prefix="workboard-first-run-") as scratch:
     def command(payload):
         result = subprocess.run([*cli, "run", json.dumps(payload)], text=True, capture_output=True,
                                 check=True, env=local)
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert response["ok"] is True
+        return response["result"]
 
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
@@ -57,7 +59,6 @@ with tempfile.TemporaryDirectory(prefix="workboard-first-run-") as scratch:
             if attempt == 0:
                 task = command({"op": "issue_create", "project": "LOCAL", "kind": "task",
                                 "title": "Installer persistence check"})
-                assert task["ok"] is True
                 issue = task["key"]
             else:
                 assert command({"op": "issue_get", "key": issue})["issue"]["title"] == "Installer persistence check"
