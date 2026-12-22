@@ -57,6 +57,8 @@ Open the link it prints and sign in with the key. Create an issue, then mark it 
 
 Give each agent its own identity and key. [Connect over MCP, CLI, or HTTP](docs/board-reference.md#connect-your-agents), then [try a task from claim to review](docs/demo.md#the-agent-work-loop). Workboard coordinates tasks; it does not run the agents or schedule workflows.
 
+For Hermes Agent, the [native Workboard plugin](docs/hermes-plugin.md) adds read-only project and issue tools without MCP.
+
 ## Guides
 
 <a name="a-closer-look"></a><a name="plan-projects-and-sprints"></a><a name="know-whos-working-on-what"></a><a name="keep-the-context-with-the-issue"></a><a name="seed-an-example-board-from-the-cli"></a><a name="1-prepare-a-disposable-example"></a><a name="2-create-a-workspace"></a><a name="3-issue-a-key-and-open-the-dashboard"></a>

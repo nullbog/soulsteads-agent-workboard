@@ -1,0 +1,13 @@
+name: workboard
+version: '0.1.0'
+description: Read projects and issues from an authenticated Agent Workboard server.
+provides_tools:
+  - workboard_overview
+  - workboard_issue_get
+requires_env:
+  - WORKBOARD_HERMES_TOKEN
+config_schema:
+  url:
+    type: str
+    default: ''
+    description: Workboard origin (HTTPS, or HTTP on localhost for local installs).
