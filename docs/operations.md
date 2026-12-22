@@ -263,9 +263,10 @@ Use HTTPS when making the service accessible beyond localhost.
 
 ## Quickstart options
 
-The [README quickstart](../README.md#quickstart) runs in the foreground and
-doesn't need systemd. To keep running after you close the terminal, run this
-instead from a regular Linux user session with systemd, without sudo:
+The [README quickstart](../README.md#quickstart) installs the published CLI
+and shows how to start a user service from a regular Linux systemd login.
+On Linux x86-64, this shortcut also downloads a compatible release if a
+supported executable is not installed:
 
 ```bash
 (set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-workboard/main/install.sh | bash -s -- --install-service)
@@ -300,6 +301,29 @@ and the setup instructions for your version. If there is no prebuilt package
 for your platform, install stable Rust and a C compiler and run
 `cargo install --locked --path .` from the repository.
 
+### Start an installed release
+
+After installing Workboard with Bash or Homebrew, choose where to keep your
+real board. This uses the same default data directory as the Linux quickstart.
+
+```bash
+board_dir="${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard"
+(umask 077; mkdir -p -- "$board_dir") &&
+  soulsteads-workboard --db "$board_dir/workboard.sqlite3" setup
+```
+
+Run setup only for a new board. Save the browser key it prints privately.
+For an existing board or in later sessions, skip setup and start the same
+database:
+
+```bash
+soulsteads-workboard --db "${XDG_DATA_HOME:-$HOME/.local/share}/soulsteads-workboard/workboard.sqlite3" web --listen 127.0.0.1:7878
+```
+
+Open <http://127.0.0.1:7878> and sign in with your Workboard key. Create
+your first issue in your project. Press Ctrl+C to stop; the database and
+key stay in place. Installing a background service is separate.
+
 ## systemd service installation
 
 `service install` writes one new unit for the real foreground `web` server. It
@@ -329,6 +353,11 @@ systemctl --user daemon-reload
 systemctl --user enable --now soulsteads-workboard.service
 systemctl --user status soulsteads-workboard.service
 ```
+
+Pause a running user service with `systemctl --user stop soulsteads-workboard.service`.
+Start it again with `systemctl --user start soulsteads-workboard.service`, or use
+`systemctl --user restart soulsteads-workboard.service` to reload it. These commands
+keep the existing database and key.
 
 For a system service, install the binary at its permanent absolute path and use
 a dedicated existing non-root account. `--system` requires root and an explicit
