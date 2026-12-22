@@ -319,8 +319,11 @@ async function api(path, key = token, admin = adminSession) {
 function canCreateIssue() {
   return Boolean(writerAgent && token && !adminSession && selectedProject && snapshot?.project === selectedProject);
 }
+function canManageProjects() {
+  return Boolean(token && writerAgent && !adminSession);
+}
 function syncManagementAccess() {
-  const canManage = Boolean(token && writerAgent && !adminSession);
+  const canManage = canManageProjects();
   const projectReady = Boolean(selectedProject && snapshot?.project === selectedProject);
   $("#create-issue").hidden = !canCreateIssue() || snapshot.issues.length === 0;
   $("#create-sprint-form").hidden = !projectReady;
@@ -1652,12 +1655,25 @@ function render() {
   } else if (view === "planning") {
     renderPlanning();
   } else if (!snapshot.projects.length) {
+    const showFirstProject = view === "board" && canManageProjects();
+    const firstProjectWasFocused = document.activeElement?.id === "create-first-project";
+    const firstProject = showFirstProject
+      ? h("button", { id: "create-first-project", className: "management-primary",
+          type: "button", onClick: () => {
+            setView("planning");
+            $("#create-project-form input[name=key]").focus();
+          } }, "Create your first project")
+      : null;
     $("#content").replaceChildren(
       empty(
         "Your workspace is ready",
-        "Create a project from Projects & sprints with an active agent key. Agent work will appear here once a project exists.",
+        showFirstProject ? "Create a project before adding your first issue."
+          : "Work will appear here when someone with an active agent key creates a project.",
+        viewSymbols.board,
+        firstProject,
       ),
     );
+    if (firstProjectWasFocused) firstProject?.focus({ preventScroll: true });
     $("#issue-count").textContent = "0";
   } else if (view === "board") renderBoard();
   else if (view === "attention") renderAttention();
