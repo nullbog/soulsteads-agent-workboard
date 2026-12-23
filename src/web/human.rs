@@ -221,6 +221,7 @@ fn with_cookie(mut response: Response, token: &str, age: i64) -> Response {
 
 pub(super) fn routes() -> Router<Database> {
     let writes = Router::new()
+        .route("/api/human/enroll", post(enroll))
         .route("/api/human/login", post(login))
         .route("/api/human/logout", post(logout))
         .layer(DefaultBodyLimit::max(4096))
@@ -245,6 +246,7 @@ pub(super) fn routes() -> Router<Database> {
                 )
             }),
         )
+        .route("/api/human/enrollment", get(enrollment_state))
         .route("/api/human/session", get(session))
         .route(
             "/api/human/activity",
@@ -272,6 +274,77 @@ async fn check_write_origin(
 struct Credentials {
     username: String,
     password: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Enrollment {
+    code: String,
+    username: String,
+    password: String,
+}
+
+async fn enrollment_state(
+    Extension(human): Extension<Option<Human>>,
+    request: Request,
+) -> Response {
+    let Some(human) = human else {
+        return unavailable();
+    };
+    if request.headers().contains_key(header::AUTHORIZATION) || !human.same_site(&request, false) {
+        return forbidden();
+    }
+    let Ok(permit) = human.0.workers.clone().try_acquire_owned() else {
+        return throttled();
+    };
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        human.0.accounts.enrollment_pending()
+    })
+    .await
+    {
+        Ok(Ok(pending)) => Json(json!({"pending": pending})).into_response(),
+        _ => unavailable(),
+    }
+}
+
+async fn enroll(
+    Extension(human): Extension<Option<Human>>,
+    input: Result<Json<Enrollment>, JsonRejection>,
+) -> Response {
+    let Some(human) = human else {
+        return unavailable();
+    };
+    let Json(input) = match input {
+        Ok(value) => value,
+        Err(rejection) => {
+            return error(rejection.status(), "Expected a bounded enrollment request");
+        }
+    };
+    let Ok(permit) = human.0.workers.clone().try_acquire_owned() else {
+        return throttled();
+    };
+    if !human.admit_login() {
+        return throttled();
+    }
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        human
+            .0
+            .accounts
+            .enroll(&input.code, &input.username, &input.password)
+    })
+    .await
+    {
+        Ok(Ok(())) => (StatusCode::CREATED, Json(json!({"created":true}))).into_response(),
+        Ok(Err(
+            accounts::Error::Enrollment | accounts::Error::Username | accounts::Error::Password,
+        )) => error(
+            StatusCode::BAD_REQUEST,
+            "Could not enroll. Check the code, username and password, or request a new code locally.",
+        ),
+        _ => unavailable(),
+    }
 }
 
 async fn login(

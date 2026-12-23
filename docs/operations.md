@@ -299,6 +299,23 @@ soulsteads-workboard --db /absolute/path/to/workboard.sqlite3 \
   --human-origin https://board.example.org
 ```
 
+For optional first-owner browser enrollment instead of local password bootstrap,
+prepare the same private directory and run this on the service owner's terminal
+**before starting Workboard's human account listener**:
+
+```bash
+soulsteads-workboard --human-auth-dir "$auth_dir" accounts issue-enrollment
+```
+
+Open the configured human sign-in page, enter the one-time code (valid for 30
+minutes), and choose a username and password. After account creation, sign in
+normally. An unused or expired code can be replaced only by repeating local
+issuance. Once the first account is created, issuance refuses any further
+changes. Existing account stores, API keys and role boundaries are unaffected.
+Use the configured HTTPS origin in normal operation; the loopback HTTP option
+is development-only. The enrollment code is shown only on a local terminal.
+
+
 Human sign-in requires a dedicated HTTPS hostname. Open `https://board.example.org`
 and choose **Sign in with a local account**. Terminate TLS at a local reverse proxy
 and preserve the public `Host` and browser `Origin`. The configured origin must be

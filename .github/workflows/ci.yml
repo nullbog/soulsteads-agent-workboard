@@ -29,6 +29,12 @@ jobs:
       - run: bash scripts/validate_install_readiness.sh target/release/soulsteads-workboard
       - run: uv run --locked scripts/validate_mcp.py target/release/soulsteads-workboard
       - run: uv run --locked scripts/validate_web.py target/release/soulsteads-workboard --install-browser --with-deps --screenshots artifacts/web
+      - name: Qualify human owner enrollment and existing sign-in
+        run: |
+          human_tmp="$(mktemp -d "$HOME/workboard-human-qa.XXXXXX")"
+          trap 'rm -rf -- "$human_tmp"' EXIT
+          export TMPDIR="$human_tmp"
+          uv run --locked scripts/validate_web.py target/release/soulsteads-workboard --human-only
       - uses: actions/upload-artifact@v4
         if: always()
         with:

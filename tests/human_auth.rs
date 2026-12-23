@@ -785,3 +785,51 @@ fn login_enforces_origin_host_body_and_rate_limits() {
         1
     );
 }
+
+#[test]
+fn explicit_host_enrollment_is_single_use_and_separate_from_session_authority() {
+    let board = Board::new();
+    let code = agent_workboard::accounts::Accounts::issue_enrollment(&board.path().join("humans"))
+        .unwrap();
+    let (_server, client) = board.start();
+    assert_eq!(
+        body(client.get("/api/human/enrollment", "")),
+        json!({"pending":true})
+    );
+    let request = json!({"code":code,"username":"operator","password":ADMIN});
+    let denied = client.post(
+        "/api/human/enroll",
+        "https://other.invalid",
+        "",
+        request.clone(),
+    );
+    assert_eq!(denied.status(), 403);
+    assert_eq!(
+        body(client.get("/api/human/enrollment", "")),
+        json!({"pending":true})
+    );
+    let created = client.post("/api/human/enroll", &client.origin, "", request.clone());
+    assert_eq!(created.status(), 201);
+    assert!(
+        created.headers().get("Set-Cookie").is_none(),
+        "enrollment alone grants no session"
+    );
+    assert_eq!(
+        body(client.get("/api/human/enrollment", "")),
+        json!({"pending":false})
+    );
+    let replay = client.post("/api/human/enroll", &client.origin, "", request);
+    assert_eq!(replay.status(), 400);
+    assert!(replay.headers().get("Set-Cookie").is_none());
+    let session = client.sign_in("operator", ADMIN);
+    assert_eq!(client.read("/api/human/accounts", &session).status(), 200);
+    // This is a human-account administrator, not a board agent or activity reader.
+    assert_eq!(client.read("/api/human/activity", &session).status(), 403);
+    assert_eq!(
+        client
+            .logout(&client.origin, &session.cookie, Some(&session.binding))
+            .status(),
+        204
+    );
+    assert_eq!(client.read("/api/human/accounts", &session).status(), 401);
+}

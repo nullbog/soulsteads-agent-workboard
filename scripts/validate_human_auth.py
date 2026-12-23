@@ -45,16 +45,16 @@ def validate_human_auth(binary, chromium):
             assert "http://127.0.0.1:" in line, line
             origin = "http://" + line.split("http://", 1)[1].split()[0]
             with sync_playwright() as p:
-                with p.chromium.launch(executable_path=chromium) as browser:
+                with p.chromium.launch(executable_path=chromium, chromium_sandbox=True) as browser:
                     with browser.new_context() as context:
                         stale = context.new_page()
                         fresh = context.new_page()
                         for page in (stale, fresh):
                             page.goto(origin + "/human")
-                            expect(page.get_by_label("Username", exact=True)).to_be_visible()
+                            expect(page.locator("#human-login").get_by_label("Username", exact=True)).to_be_visible()
                         for page in (stale, fresh):
-                            page.get_by_label("Username", exact=True).fill("reader")
-                            page.get_by_label("Password", exact=True).fill(viewer)
+                            page.locator("#human-login").get_by_label("Username", exact=True).fill("reader")
+                            page.locator("#human-login").get_by_label("Password", exact=True).fill(viewer)
                             page.get_by_role("button", name="Sign in", exact=True).click()
                             expect(page.get_by_role("button", name="QA-1: Dedicated browser fixture")).to_be_visible()
                         with stale.expect_response(lambda reply: reply.url == origin + "/api/session") as denied:
@@ -74,10 +74,10 @@ def validate_human_auth(binary, chromium):
                             document.addEventListener('visibilitychange', e => e.stopImmediatePropagation(), true);""")
                         for page in (stale, fresh):
                             page.goto(origin + "/human")
-                            expect(page.get_by_label("Username", exact=True)).to_be_visible()
+                            expect(page.locator("#human-login").get_by_label("Username", exact=True)).to_be_visible()
                         for page in (stale, fresh):
-                            page.get_by_label("Username", exact=True).fill("operator")
-                            page.get_by_label("Password", exact=True).fill(admin)
+                            page.locator("#human-login").get_by_label("Username", exact=True).fill("operator")
+                            page.locator("#human-login").get_by_label("Password", exact=True).fill(admin)
                             page.get_by_role("button", name="Sign in", exact=True).click()
                             expect(page.get_by_text("reader · board viewer · enabled", exact=True)).to_be_visible()
                         with stale.expect_response(lambda reply: reply.url == origin + "/api/human/logout") as denied:
@@ -85,7 +85,7 @@ def validate_human_auth(binary, chromium):
                         assert denied.value.status == 401
                         assert denied.value.header_value("set-cookie") is None
                         expect(stale.get_by_text("reader · board viewer · enabled", exact=True)).to_have_count(0)
-                        expect(stale.get_by_label("Username", exact=True)).to_be_visible()
+                        expect(stale.locator("#human-login").get_by_label("Username", exact=True)).to_be_visible()
                         fresh.reload()
                         expect(fresh.get_by_text("reader · board viewer · enabled", exact=True)).to_be_visible()
                         held = []
@@ -104,13 +104,13 @@ def validate_human_auth(binary, chromium):
                         route, response = held[0]
                         try:
                             assert response.status == 204
-                            stale.get_by_label("Username", exact=True).fill("operator")
-                            stale.get_by_label("Password", exact=True).fill(admin)
+                            stale.locator("#human-login").get_by_label("Username", exact=True).fill("operator")
+                            stale.locator("#human-login").get_by_label("Password", exact=True).fill(admin)
                             stale.get_by_role("button", name="Sign in", exact=True).click()
                             expect(stale.get_by_text("reader · board viewer · enabled", exact=True)).to_be_visible()
                         finally:
                             route.fulfill(response=response)
-                        expect(fresh.get_by_label("Username", exact=True)).to_be_visible()
+                        expect(fresh.locator("#human-login").get_by_label("Username", exact=True)).to_be_visible()
                         stale.reload()
                         expect(stale.get_by_text("reader · board viewer · enabled", exact=True)).to_be_visible()
 
@@ -122,8 +122,8 @@ def validate_human_auth(binary, chromium):
                             page.on("request", lambda request: requests.append((request.method, request.url)))
                             page.goto(origin)
                             page.get_by_role("link", name="Sign in with a local account").click(timeout=3000)
-                            username = page.get_by_label("Username", exact=True)
-                            password = page.get_by_label("Password", exact=True)
+                            username = page.locator("#human-login").get_by_label("Username", exact=True)
+                            password = page.locator("#human-login").get_by_label("Password", exact=True)
                             expect(username).to_have_attribute("autocomplete", "username")
                             expect(password).to_have_attribute("autocomplete", "current-password")
                             expect(password).to_have_attribute("type", "password")
@@ -140,9 +140,13 @@ def validate_human_auth(binary, chromium):
                             expect(card).to_be_visible()
                             expect(page.get_by_role("button", name="New issue")).to_be_hidden()
                             expect(page.locator("#observer-mode")).to_have_text("Signed in as reader")
-                            cookies = context.cookies(origin)
+                            # Recent Chromium excludes Secure cookies from HTTP-URL
+                            # filtering even on its trusted loopback transport. Inspect
+                            # the otherwise isolated context and assert exact scope.
+                            cookies = context.cookies()
                             assert len(cookies) == 1
                             cookie = cookies[0]
+                            assert cookie["domain"] == "127.0.0.1" and cookie["path"] == "/"
                             assert (cookie["name"], cookie["httpOnly"], cookie["secure"], cookie["sameSite"]) == (
                                 "__Host-workboard-human", True, True, "Strict")
                             assert "workboard-human" not in page.evaluate("document.cookie")
@@ -154,11 +158,9 @@ def validate_human_auth(binary, chromium):
                             page.keyboard.press("Escape")
                             binding = page.evaluate("sessionStorage.getItem('workboard-human-binding')")
                             page.get_by_role("button", name="Sign out").click()
-                            expect(page.get_by_label("Username", exact=True)).to_be_visible()
+                            expect(page.locator("#human-login").get_by_label("Username", exact=True)).to_be_visible()
                             assert binding
-                            assert context.request.get(origin + "/api/overview", headers={
-                                "X-Workboard-Session-Binding": binding,
-                            }).status == 401
+                            assert page.evaluate("(binding) => fetch('/api/overview', {credentials:'same-origin', headers:{'X-Workboard-Session-Binding':binding}}).then(r=>r.status)", binding) == 401
                             assert not any(url.endswith(("/api/events/stream", "/api/commands")) for _, url in requests)
                             assert not errors, errors
 
@@ -169,18 +171,16 @@ def validate_human_auth(binary, chromium):
                         with browser.new_context() as context:
                             page = context.new_page()
                             page.goto(origin + "/human")
-                            page.get_by_label("Username", exact=True).fill(name)
-                            page.get_by_label("Password", exact=True).fill(password)
+                            page.locator("#human-login").get_by_label("Username", exact=True).fill(name)
+                            page.locator("#human-login").get_by_label("Password", exact=True).fill(password)
                             page.get_by_role("button", name="Sign in", exact=True).click()
                             expect(page.get_by_role("heading", name=heading)).to_be_visible()
                             expect(page.get_by_text(shown, exact=False).first).to_be_visible()
                             expect(page.get_by_text("not activity metadata", exact=True)).to_have_count(0)
                             binding = page.evaluate("sessionStorage.getItem('workboard-human-binding')")
-                            assert context.request.get(origin + "/api/overview", headers={
-                                "X-Workboard-Session-Binding": binding,
-                            }).status == 403
+                            assert page.evaluate("(binding) => fetch('/api/overview', {credentials:'same-origin', headers:{'X-Workboard-Session-Binding':binding}}).then(r=>r.status)", binding) == 403
                             page.get_by_role("button", name="Sign out").click()
-                            expect(page.get_by_label("Username", exact=True)).to_be_visible()
+                            expect(page.locator("#human-login").get_by_label("Username", exact=True)).to_be_visible()
         finally:
             process.terminate()
             try:

@@ -1,5 +1,6 @@
 const $ = (id) => document.getElementById(id);
 const form = $("human-login");
+const enrollment = $("human-enrollment");
 const logout = $("human-logout");
 const older = $("human-older");
 let active = null;
@@ -17,6 +18,7 @@ function loginPrompt(message = "") {
   $("human-identity").textContent = "";
   $("human-status").textContent = "";
   older.hidden = true;
+  enrollment.hidden = true;
   form.hidden = false;
   notice(message);
   $("human-username").focus();
@@ -26,6 +28,44 @@ function request(path, options = {}) {
     cache: "no-store", credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(15000), ...options,
   });
 }
+async function initialPrompt(message = "") {
+  try {
+    const response = await request("enrollment");
+    const result = response.ok ? await response.json() : null;
+    if (result?.pending === true) {
+      form.hidden = true;
+      enrollment.hidden = false;
+      notice(message);
+      $("owner-code").focus();
+      return;
+    }
+  } catch { /* Existing sign-in remains available. */ }
+  loginPrompt(message);
+}
+
+enrollment.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (busy || enrollment.hidden) return;
+  const button = enrollment.querySelector('button[type="submit"]');
+  const username = $("owner-username").value;
+  const code = $("owner-code");
+  const password = $("owner-password");
+  const data = JSON.stringify({code:code.value, username, password:password.value});
+  busy = button.disabled = true;
+  code.value = password.value = "";
+  try {
+    const response = await request("enroll", {method:"POST",headers:{"Content-Type":"application/json"},body:data});
+    if (response.status === 201) {
+      loginPrompt("Owner account created. Sign in with your new credentials.");
+      $("human-username").value = username;
+      $("human-password").focus();
+      return;
+    }
+  } catch { /* Read the setup state before advising another attempt. */ }
+  finally { busy = button.disabled = false; }
+  await initialPrompt("Could not confirm owner enrollment. If the account was created, sign in; otherwise check your code or renew it locally.");
+});
+
 async function load(state, append = false) {
   if (state !== active || state.loading) return;
   state.loading = true;
@@ -65,7 +105,7 @@ async function restore(initial = false) {
   const previous = active;
   if (busy || (!initial && !previous)) return;
   const binding = previous?.binding ?? sessionStorage.getItem("workboard-human-binding");
-  if (!binding) return loginPrompt();
+  if (!binding) return initialPrompt();
   try {
     const response = await request("session", { headers: { "X-Workboard-Session-Binding": binding } });
     if (previous !== active || busy) return;
@@ -85,6 +125,7 @@ async function restore(initial = false) {
     const admin = human.role === "account_admin";
     active = { ...human, binding };
     form.hidden = true;
+    enrollment.hidden = true;
     $("human-view").hidden = false;
     $("human-identity").textContent = `Signed in as ${human.username}`;
     $("human-view-title").textContent = admin ? "Local accounts" : "Activity metadata";

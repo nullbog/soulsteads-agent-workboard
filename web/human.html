@@ -13,6 +13,17 @@
       <p class="eyebrow">SOULSTEADS · AGENT WORKBOARD</p>
       <h1>Local Workboard account</h1>
       <noscript><p>Enable JavaScript to sign in.</p></noscript>
+      <form id="human-enrollment" class="auth-form management-panel human-login" hidden>
+        <h2>Create the first owner account</h2>
+        <label for="owner-code">One-time enrollment code</label>
+        <input id="owner-code" type="password" autocomplete="off" required maxlength="43" spellcheck="false">
+        <details><summary>Where to find the enrollment code</summary><p>The service owner prepares or renews the code in a local terminal with the Workboard accounts issue-enrollment command and the configured human auth directory. The code is valid for 30 minutes.</p></details>
+        <label for="owner-username">Username</label>
+        <input id="owner-username" autocomplete="username" required maxlength="64" pattern="[a-z0-9][a-z0-9_\-]{0,63}" spellcheck="false" autocapitalize="none">
+        <label for="owner-password">Password</label>
+        <input id="owner-password" type="password" autocomplete="new-password" required minlength="12" maxlength="256">
+        <button type="submit">Create account</button>
+      </form>
       <form id="human-login" class="auth-form management-panel human-login" action="/api/human/login" method="post" hidden>
         <h2>Sign in</h2>
         <label for="human-username">Username</label>

@@ -4,6 +4,7 @@ use argon2::{
     password_hash::SaltString,
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use hmac::{Hmac, Mac};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -20,6 +21,8 @@ pub const MAX_PASSWORD: usize = 256;
 const DB: &str = "accounts.sqlite3";
 const APP_ID: u32 = 0x5742_4841;
 const VERSION: u32 = 1;
+const PENDING_VERSION: u32 = 2;
+const ENROLLMENT_TTL: i64 = 30 * 60;
 const MAX_ACCOUNTS: u32 = 256;
 const MAX_SESSIONS: u32 = 8;
 const MEMORY: u32 = 19 * 1024;
@@ -73,6 +76,8 @@ pub enum Error {
     Forbidden,
     #[error("account or account store already exists, or account limit reached")]
     Exists,
+    #[error("owner enrollment is unavailable or the code is invalid or expired")]
+    Enrollment,
     #[error("account not found")]
     Missing,
     #[error("cannot disable or demote the last active account administrator")]
@@ -210,50 +215,185 @@ fn digest(token: &str) -> Option<[u8; 32]> {
     Some(Sha256::digest(decoded).into())
 }
 
+fn enrollment_mac(code: &str) -> Result<Hmac<Sha256>, Error> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(code)
+        .map_err(|_| Error::Enrollment)?;
+    if code.len() != 43 || bytes.len() != 32 {
+        return Err(Error::Enrollment);
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(&bytes).map_err(|_| Error::Enrollment)?;
+    mac.update(b"workboard-human-owner-enrollment-v1");
+    Ok(mac)
+}
+
+type PendingEnrollment = (Vec<u8>, i64, i64);
+
+fn pending_enrollment(conn: &Connection) -> Result<Option<PendingEnrollment>, Error> {
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == VERSION {
+        return Ok(None);
+    }
+    if version != PENDING_VERSION {
+        return Err(Error::Storage);
+    }
+    let accounts: u32 = conn.query_row("SELECT count(*) FROM accounts", [], |r| r.get(0))?;
+    let sessions: u32 = conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))?;
+    let (digest, issued, expires): PendingEnrollment = conn.query_row(
+        "SELECT digest,issued_at,expires_at FROM owner_enrollment WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    if accounts != 0
+        || sessions != 0
+        || digest.len() != 32
+        || expires.checked_sub(issued) != Some(ENROLLMENT_TTL)
+    {
+        return Err(Error::Storage);
+    }
+    Ok(Some((digest, issued, expires)))
+}
+
+fn create_store(
+    dir: &Path,
+    account: Option<(&str, &str)>,
+    pending: Option<&PendingEnrollment>,
+) -> Result<(), Error> {
+    validate_dir(dir)?;
+    if account.is_some() == pending.is_some() {
+        return Err(Error::Storage);
+    }
+    match fs::symlink_metadata(dir.join(DB)) {
+        Ok(_) => return Err(Error::Exists),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return Err(Error::Storage),
+    }
+    let staged = tempfile::Builder::new()
+        .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
+        .tempfile_in(dir)?;
+    let mut conn = connect(staged.path())?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.pragma_update(None, "application_id", APP_ID)?;
+    tx.pragma_update(
+        None,
+        "user_version",
+        if pending.is_some() {
+            PENDING_VERSION
+        } else {
+            VERSION
+        },
+    )?;
+    tx.execute_batch("CREATE TABLE accounts (
+        username TEXT PRIMARY KEY NOT NULL, verifier TEXT NOT NULL,
+        role TEXT NOT NULL CHECK(role IN ('board_viewer','activity_reader','account_admin')),
+        enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), generation INTEGER NOT NULL DEFAULT 0
+    ); CREATE TABLE sessions (
+        digest BLOB PRIMARY KEY NOT NULL CHECK(length(digest)=32),
+        username TEXT NOT NULL REFERENCES accounts(username), expires_at INTEGER NOT NULL
+    ); CREATE INDEX session_account ON sessions(username, expires_at);")?;
+    if let Some((username, hash)) = account {
+        tx.execute(
+            "INSERT INTO accounts(username,verifier,role) VALUES(?1,?2,?3)",
+            params![username, hash, Role::AccountAdmin.name()],
+        )?;
+    } else if let Some((digest, issued, expires)) = pending {
+        tx.execute_batch("CREATE TABLE owner_enrollment (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), digest BLOB NOT NULL CHECK(length(digest)=32),
+            issued_at INTEGER NOT NULL, expires_at INTEGER NOT NULL
+        );")?;
+        tx.execute(
+            "INSERT INTO owner_enrollment VALUES(1,?1,?2,?3)",
+            params![digest, issued, expires],
+        )?;
+    }
+    tx.commit()?;
+    drop(conn);
+    staged.as_file().sync_all()?;
+    let installed = staged.persist_noclobber(dir.join(DB)).map_err(|e| {
+        if e.error.kind() == io::ErrorKind::AlreadyExists {
+            Error::Exists
+        } else {
+            Error::Storage
+        }
+    })?;
+    private_file(&installed.metadata()?)?;
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
+
 impl Accounts {
-    /// The first account can only be created by the OS owner, not over HTTP.
+    /// Existing local bootstrap remains supported, without browser enrollment.
     pub fn bootstrap(dir: &Path, username: &str, password: &str) -> Result<(), Error> {
-        validate_dir(dir)?;
         if !username_ok(username) {
             return Err(Error::Username);
         }
+        validate_dir(dir)?;
         match fs::symlink_metadata(dir.join(DB)) {
             Ok(_) => return Err(Error::Exists),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (),
             Err(_) => return Err(Error::Storage),
         }
         let hash = verifier(password)?;
-        let staged = tempfile::Builder::new()
-            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))
-            .tempfile_in(dir)?;
-        let mut conn = connect(staged.path())?;
+        create_store(dir, Some((username, &hash)), None)
+    }
+
+    /// Host-only explicit opt-in, or renewal of an existing pending store.
+    /// No account can be reset, and ordinary v1 stores are never modified.
+    pub fn issue_enrollment(dir: &Path) -> Result<String, Error> {
+        validate_dir(dir)?;
+        let code = URL_SAFE_NO_PAD.encode(random::<32>()?);
+        let issued = now()?;
+        let expires = issued.checked_add(ENROLLMENT_TTL).ok_or(Error::Storage)?;
+        let digest = enrollment_mac(&code)?.finalize().into_bytes().to_vec();
+        let pending = (digest, issued, expires);
+        match fs::symlink_metadata(dir.join(DB)) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                create_store(dir, None, Some(&pending))?
+            }
+            Ok(_) => {
+                let store = Self::open(dir)?;
+                let mut conn = store.connection()?;
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                if pending_enrollment(&tx)?.is_none() {
+                    return Err(Error::Exists);
+                }
+                tx.execute("UPDATE owner_enrollment SET digest=?1,issued_at=?2,expires_at=?3 WHERE singleton=1",
+                    params![pending.0, pending.1, pending.2])?;
+                tx.commit()?;
+            }
+            Err(_) => return Err(Error::Storage),
+        }
+        Ok(code)
+    }
+
+    pub(crate) fn enrollment_pending(&self) -> Result<bool, Error> {
+        Ok(pending_enrollment(&self.connection()?)?.is_some())
+    }
+
+    pub(crate) fn enroll(&self, code: &str, username: &str, password: &str) -> Result<(), Error> {
+        if !username_ok(username) {
+            return Err(Error::Username);
+        }
+        let mac = enrollment_mac(code)?;
+        let hash = verifier(password)?;
+        let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.pragma_update(None, "application_id", APP_ID)?;
-        tx.pragma_update(None, "user_version", VERSION)?;
-        tx.execute_batch("CREATE TABLE accounts (
-            username TEXT PRIMARY KEY NOT NULL, verifier TEXT NOT NULL,
-            role TEXT NOT NULL CHECK(role IN ('board_viewer','activity_reader','account_admin')),
-            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), generation INTEGER NOT NULL DEFAULT 0
-        ); CREATE TABLE sessions (
-            digest BLOB PRIMARY KEY NOT NULL CHECK(length(digest)=32),
-            username TEXT NOT NULL REFERENCES accounts(username), expires_at INTEGER NOT NULL
-        ); CREATE INDEX session_account ON sessions(username, expires_at);")?;
+        let Some((digest, issued, expires)) = pending_enrollment(&tx)? else {
+            return Err(Error::Enrollment);
+        };
+        let at = now()?;
+        if at < issued || at >= expires || mac.verify_slice(&digest).is_err() {
+            return Err(Error::Enrollment);
+        }
         tx.execute(
             "INSERT INTO accounts(username,verifier,role) VALUES(?1,?2,?3)",
             params![username, hash, Role::AccountAdmin.name()],
         )?;
+        tx.execute("DROP TABLE owner_enrollment", [])?;
+        // The completed store is the same established v1 schema. The old
+        // runtime cannot open a pending v2 store or accidentally enroll it.
+        tx.pragma_update(None, "user_version", VERSION)?;
         tx.commit()?;
-        drop(conn);
-        staged.as_file().sync_all()?;
-        let installed = staged.persist_noclobber(dir.join(DB)).map_err(|e| {
-            if e.error.kind() == io::ErrorKind::AlreadyExists {
-                Error::Exists
-            } else {
-                Error::Storage
-            }
-        })?;
-        private_file(&installed.metadata()?)?;
-        File::open(dir)?.sync_all()?;
         Ok(())
     }
 
@@ -286,12 +426,15 @@ impl Accounts {
         file.read_exact(&mut header)?;
         if &header[..16] != b"SQLite format 3\0"
             || header[18..20] != [1, 1]
-            || header[60..64] != VERSION.to_be_bytes()
+            || (header[60..64] != VERSION.to_be_bytes()
+                && header[60..64] != PENDING_VERSION.to_be_bytes())
             || header[68..72] != APP_ID.to_be_bytes()
         {
             return Err(Error::Storage);
         }
-        connect(&path)
+        let conn = connect(&path)?;
+        pending_enrollment(&conn)?;
+        Ok(conn)
     }
 
     pub(crate) fn login(
@@ -500,5 +643,112 @@ fn check_admin(conn: &Connection, username: &str, password: &str) -> Result<(), 
     match hash {
         Some(hash) if verify(password, &hash)? => Ok(()),
         _ => Err(Error::Forbidden),
+    }
+}
+
+#[cfg(test)]
+mod enrollment_tests {
+    use super::*;
+
+    fn private_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(std::env::current_dir().unwrap())
+            .unwrap()
+    }
+
+    #[test]
+    fn explicit_pending_store_reissue_and_completion_preserve_existing_roles() {
+        let home = private_dir();
+        let dir = home.path();
+        assert!(Accounts::open(dir).is_err());
+        let first = Accounts::issue_enrollment(dir).unwrap();
+        let pending = Accounts::open(dir).unwrap();
+        assert!(pending.enrollment_pending().unwrap());
+        assert!(matches!(
+            Accounts::bootstrap(dir, "operator", "long-test-password"),
+            Err(Error::Exists)
+        ));
+        let replacement = Accounts::issue_enrollment(dir).unwrap();
+        assert_ne!(first, replacement);
+        assert!(matches!(
+            pending.enroll(&first, "operator", "long-test-password"),
+            Err(Error::Enrollment)
+        ));
+        assert!(pending.enrollment_pending().unwrap());
+        pending
+            .enroll(&replacement, "operator", "long-test-password")
+            .unwrap();
+        let reopened = Accounts::open(dir).unwrap();
+        assert!(!reopened.enrollment_pending().unwrap());
+        assert!(matches!(
+            Accounts::issue_enrollment(dir),
+            Err(Error::Exists)
+        ));
+        assert!(matches!(
+            reopened.enroll(&replacement, "another", "another-test-password"),
+            Err(Error::Enrollment)
+        ));
+        let roster = reopened.list("operator", "long-test-password").unwrap();
+        assert_eq!(roster.len(), 1);
+        assert_eq!(roster[0].identity.role.name(), "account_admin");
+        let legacy = private_dir();
+        Accounts::bootstrap(legacy.path(), "existing", "long-test-password").unwrap();
+        assert!(matches!(
+            Accounts::issue_enrollment(legacy.path()),
+            Err(Error::Exists)
+        ));
+        assert!(
+            !Accounts::open(legacy.path())
+                .unwrap()
+                .enrollment_pending()
+                .unwrap()
+        );
+    }
+    #[test]
+    fn concurrent_redemption_creates_only_one_owner() {
+        let home = private_dir();
+        let code = Accounts::issue_enrollment(home.path()).unwrap();
+        let store = Accounts::open(home.path()).unwrap();
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| store.enroll(&code, "first", "long-test-password"));
+            let second = scope.spawn(|| store.enroll(&code, "second", "long-test-password"));
+            [first.join().unwrap(), second.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(!store.enrollment_pending().unwrap());
+        let conn = store.connection().unwrap();
+        let count: u32 = conn
+            .query_row(
+                "SELECT count(*) FROM accounts WHERE role='account_admin'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn expired_pending_store_can_only_be_renewed_locally() {
+        let home = private_dir();
+        let code = Accounts::issue_enrollment(home.path()).unwrap();
+        let store = Accounts::open(home.path()).unwrap();
+        let conn = store.connection().unwrap();
+        let expired = now().unwrap() - 1;
+        conn.execute(
+            "UPDATE owner_enrollment SET issued_at=?1,expires_at=?2",
+            params![expired - ENROLLMENT_TTL, expired],
+        )
+        .unwrap();
+        assert!(matches!(
+            store.enroll(&code, "operator", "long-test-password"),
+            Err(Error::Enrollment)
+        ));
+        assert!(store.enrollment_pending().unwrap());
+        let renewed = Accounts::issue_enrollment(home.path()).unwrap();
+        store
+            .enroll(&renewed, "operator", "long-test-password")
+            .unwrap();
+        assert!(!store.enrollment_pending().unwrap());
     }
 }

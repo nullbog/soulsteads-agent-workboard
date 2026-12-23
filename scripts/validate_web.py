@@ -1914,8 +1914,11 @@ if __name__ == "__main__":
         subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"] + (["--with-deps"] if args.with_deps else []), check=True)
     if args.human_only:
         from validate_human_auth import validate_human_auth
+        from validate_owner_enrollment import validate_owner_enrollment
 
-        validate_human_auth(Path(args.binary).resolve(strict=True), args.chromium)
+        binary = Path(args.binary).resolve(strict=True)
+        validate_owner_enrollment(binary, args.chromium)
+        validate_human_auth(binary, args.chromium)
         sys.exit(0)
     validate(Path(args.binary).resolve(strict=True), args.screenshots, args.chromium)
     validate_live_control_focus(Path(args.binary).resolve(strict=True), args.chromium)

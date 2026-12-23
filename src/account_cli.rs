@@ -19,6 +19,8 @@ pub struct Args {
 enum AccountCommand {
     /// Create the first account administrator; stdin: initial password.
     Bootstrap { username: String },
+    /// Prepare or renew an unused first-owner browser enrollment code locally.
+    IssueEnrollment,
     /// List account names, roles and status; stdin: administrator password.
     List,
     /// Create a named account; stdin: administrator password, then new password.
@@ -42,6 +44,18 @@ impl Args {
             ));
         }
         let dir = dir.ok_or_else(|| crate::invalid("Accounts require --human-auth-dir"))?;
+        if matches!(self.command, AccountCommand::IssueEnrollment) {
+            if self.r#as.is_some() || !io::stdout().is_terminal() {
+                return Err(crate::invalid(
+                    "Enrollment issuance requires a local terminal and no --as",
+                ));
+            }
+            let code = Accounts::issue_enrollment(dir)
+                .map_err(|error| crate::invalid(error.to_string()))?;
+            println!("One-time enrollment code (valid for 30 minutes): {code}");
+            println!("Open the Workboard human sign-in page to create the first owner account.");
+            return Ok(());
+        }
         let bootstrap = matches!(self.command, AccountCommand::Bootstrap { .. });
         if bootstrap == self.r#as.is_some() {
             return Err(crate::invalid(
@@ -94,7 +108,9 @@ impl Args {
             let accounts = Accounts::open(dir)?;
             let operator = self.r#as.as_deref().expect("validated local operator");
             let (target, change) = match &self.command {
-                AccountCommand::Bootstrap { .. } => unreachable!(),
+                AccountCommand::Bootstrap { .. } | AccountCommand::IssueEnrollment => {
+                    unreachable!()
+                }
                 AccountCommand::List => {
                     return accounts
                         .list(operator, passwords[0])
