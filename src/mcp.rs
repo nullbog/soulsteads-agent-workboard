@@ -2,8 +2,8 @@
 use crate::{Command, Store, redact_leases};
 use rmcp::ErrorData;
 use rmcp::model::{
-    CallToolResult, ContentBlock, DiscoverResult, ErrorCode, GetPromptRequestParams,
-    GetPromptResult, Implementation, InitializeResult, ListPromptsResult,
+    CallToolRequestParams, CallToolResult, ContentBlock, DiscoverResult, ErrorCode,
+    GetPromptRequestParams, GetPromptResult, Implementation, InitializeResult, ListPromptsResult,
     ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, Prompt, PromptArgument,
     PromptMessage, PromptsCapability, ProtocolVersion, ReadResourceRequestParams,
     ReadResourceResult, Resource, ResourceContents, ResourceTemplate, ResourcesCapability,
@@ -328,7 +328,29 @@ impl Server {
                 if params.get("name").and_then(Value::as_str) != Some("workboard_execute") {
                     return Some(rpc_error(id, -32602, "unknown tool"));
                 }
-                let mut arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+                let raw_arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+                // The existing envelope admits and checks identity before this
+                // method. Decode the tool name and object arguments through the
+                // official request model, but omit unused protocol extensions.
+                // Keep malformed, non-object arguments on the existing domain
+                // error path so older clients receive the same structured error.
+                let mut arguments = if raw_arguments.is_object() {
+                    let projection = json!({
+                        "name": take_param(&mut params, "name"),
+                        "arguments": raw_arguments,
+                    });
+                    let Ok(call) = serde_json::from_value::<CallToolRequestParams>(projection)
+                    else {
+                        return Some(rpc_result(
+                            id,
+                            modern,
+                            tool_result(Err(crate::Error::Invalid("invalid tool arguments".into()))),
+                        ));
+                    };
+                    Value::Object(call.arguments.unwrap_or_default())
+                } else {
+                    raw_arguments
+                };
                 let idempotency_key = match arguments
                     .as_object_mut()
                     .and_then(|o| o.remove("idempotency_key"))

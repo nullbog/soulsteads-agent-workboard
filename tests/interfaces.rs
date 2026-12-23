@@ -265,20 +265,37 @@ fn mcp_stdio_handshake_tools_resources_prompts_and_errors() {
 
 #[test]
 fn mcp_each_legacy_revision_keeps_discovery_and_read_shapes() {
+    use std::io::{BufRead, BufReader};
+
     let dir = tempfile::tempdir().unwrap();
     setup(&dir);
     for revision in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+        let credential = success(
+            &dir,
+            "a",
+            json!({"op":"api_key_create","agent":"a","label":format!("Legacy {revision}")}),
+        );
         let mut child = Command::new(env!("CARGO_BIN_EXE_soulsteads-workboard"))
             .arg("--db")
             .arg(dir.path().join("board.sqlite3"))
-            .args(["--actor", "a", "mcp"])
+            .arg("mcp")
+            .env("WORKBOARD_API_KEY", credential["api_key"].as_str().unwrap())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        for request in [
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut ask = |request: Value| -> Value {
+            writeln!(stdin, "{request}").unwrap();
+            let mut line = String::new();
+            assert!(stdout.read_line(&mut line).unwrap() > 0, "{revision}");
+            let response: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(response["id"], request["id"], "{revision}");
+            response
+        };
+        let responses = [
             rpc(
                 0,
                 "initialize",
@@ -286,19 +303,18 @@ fn mcp_each_legacy_revision_keeps_discovery_and_read_shapes() {
             ),
             rpc(1, "tools/list", json!({})),
             rpc(2, "resources/read", json!({"uri":"workboard://projects"})),
-        ] {
-            writeln!(stdin, "{request}").unwrap();
-        }
-        drop(stdin);
-        let output = child.wait_with_output().unwrap();
-        assert!(output.status.success(), "{revision}: {:?}", output.stderr);
-        assert!(output.stderr.is_empty());
-        let responses: Vec<Value> = String::from_utf8(output.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(responses.len(), 3);
+            rpc(
+                3,
+                "tools/call",
+                json!({"name":"workboard_execute","arguments":{"op":"project_list"},"requestState":123}),
+            ),
+            rpc(
+                4,
+                "tools/call",
+                json!({"name":"workboard_execute","arguments":{"op":"issue_get","key":"WB-404"}}),
+            ),
+        ]
+        .map(&mut ask);
         assert_eq!(responses[0]["result"]["protocolVersion"], revision);
         assert_eq!(
             responses[1]["result"]["tools"][0]["name"],
@@ -311,6 +327,17 @@ fn mcp_each_legacy_revision_keeps_discovery_and_read_shapes() {
             serde_json::from_str::<Value>(resource["text"].as_str().unwrap()).unwrap(),
             success(&dir, "a", json!({"op":"project_list"})),
         );
+        let tool = &responses[3]["result"];
+        assert_eq!(tool["isError"], false, "{revision}: {tool}");
+        assert_eq!(
+            tool["structuredContent"]["result"],
+            success(&dir, "a", json!({"op":"project_list"}))
+        );
+        assert_eq!(
+            responses[4]["result"]["structuredContent"]["error"]["code"],
+            "not_found"
+        );
+        assert_eq!(responses[4]["result"]["isError"], true);
         for response in responses {
             assert!(!response["result"].is_null(), "{revision}: {response}");
             for field in ["resultType", "cacheScope", "ttlMs"] {
@@ -320,6 +347,37 @@ fn mcp_each_legacy_revision_keeps_discovery_and_read_shapes() {
                 );
             }
         }
+        let malformed = ask(rpc(
+            5,
+            "tools/call",
+            json!({"name":"workboard_execute","arguments":null}),
+        ));
+        assert_eq!(malformed["result"]["isError"], true);
+        assert_eq!(
+            malformed["result"]["structuredContent"]["error"]["code"],
+            "invalid"
+        );
+        let denied = ask(rpc(
+            6,
+            "tools/call",
+            json!({"name":"workboard_execute","arguments":{"op":"api_key_revoke","id":credential["key"]["id"]}}),
+        ));
+        assert_eq!(denied["error"]["code"], -32001, "{revision}: {denied}");
+        assert_eq!(ask(rpc(7, "ping", json!({})))["result"], json!({}));
+        success(
+            &dir,
+            "a",
+            json!({"op":"api_key_revoke","id":credential["key"]["id"]}),
+        );
+        assert_eq!(ask(rpc(8, "ping", json!({})))["error"]["code"], -32001);
+        assert_eq!(
+            ask(rpc(9, "tools/list", json!({})))["error"]["code"],
+            -32001
+        );
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{revision}: {:?}", output.stderr);
+        assert!(output.stderr.is_empty());
     }
 }
 
@@ -514,6 +572,22 @@ fn mcp_modern_metadata_is_per_request_and_legacy_shape_is_retained() {
     ));
     assert_eq!(rejected["result"]["resultType"], "complete");
     assert_eq!(rejected["result"]["isError"], true);
+    let with_ignored_extension = ask(modern_rpc(
+        10,
+        "tools/call",
+        json!({"name":"workboard_execute","arguments":{"op":"project_list"},"requestState":123}),
+    ));
+    assert_eq!(with_ignored_extension["result"]["isError"], false);
+    let malformed = ask(modern_rpc(
+        11,
+        "tools/call",
+        json!({"name":"workboard_execute","arguments":null}),
+    ));
+    assert_eq!(malformed["result"]["isError"], true);
+    assert_eq!(
+        malformed["result"]["structuredContent"]["error"]["code"],
+        "invalid"
+    );
 }
 
 #[test]
