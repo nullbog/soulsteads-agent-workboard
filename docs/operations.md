@@ -299,8 +299,9 @@ soulsteads-workboard --db /absolute/path/to/workboard.sqlite3 \
   --human-origin https://board.example.org
 ```
 
-For optional first-owner browser enrollment instead of local password bootstrap,
-prepare the same private directory and run this on the service owner's terminal
+Use **either** the local password-bootstrap command above **or** optional
+first-owner browser enrollment, not both. For browser enrollment, prepare the
+same fresh private directory (without running bootstrap) and run this on the service owner's terminal
 **before starting Workboard's human account listener**:
 
 ```bash
@@ -309,7 +310,7 @@ soulsteads-workboard --human-auth-dir "$auth_dir" accounts issue-enrollment
 
 Open the configured human sign-in page, enter the one-time code (valid for 30
 minutes), and choose a username and password. After account creation, sign in
-normally. An unused or expired code can be replaced only by repeating local
+normally. You can then create additional named accounts with the protected CLI. An unused or expired code can be replaced only by repeating local
 issuance. Once the first account is created, issuance refuses any further
 changes. Existing account stores, API keys and role boundaries are unaffected.
 Use the configured HTTPS origin in normal operation; the loopback HTTP option

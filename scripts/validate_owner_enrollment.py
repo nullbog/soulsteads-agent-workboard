@@ -82,6 +82,9 @@ def validate_owner_enrollment(binary, chromium):
                 with p.chromium.launch(executable_path=chromium, chromium_sandbox=True) as browser:
                     with browser.new_context(viewport={"width": 411, "height": 814}) as context:
                         page = context.new_page()
+                        # A stale tab label from an older installation is not
+                        # authority and must not hide a fresh pending setup.
+                        page.add_init_script("sessionStorage.setItem('workboard-human-binding','synthetic-stale-browser-label')")
                         page.goto(origin + "/human")
                         expect(page.get_by_role("heading", name="Create the first owner account")).to_be_visible()
                         for proof in (previous, code):

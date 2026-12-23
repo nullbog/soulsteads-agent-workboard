@@ -110,7 +110,9 @@ async function restore(initial = false) {
     const response = await request("session", { headers: { "X-Workboard-Session-Binding": binding } });
     if (previous !== active || busy) return;
     if (response.status === 401 || response.status === 403) {
-      return loginPrompt("Your sign-in is no longer valid.");
+      loginPrompt("Your sign-in is no longer valid.");
+      if (initial && !previous) await initialPrompt("Your previous sign-in is no longer valid.");
+      return;
     }
     if (!response.ok) throw new Error();
     const { human, binding: confirmed } = await response.json();
