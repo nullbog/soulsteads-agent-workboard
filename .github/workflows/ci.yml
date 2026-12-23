@@ -29,18 +29,36 @@ jobs:
       - run: bash scripts/validate_install_readiness.sh target/release/soulsteads-workboard
       - run: uv run --locked scripts/validate_mcp.py target/release/soulsteads-workboard
       - run: uv run --locked scripts/validate_web.py target/release/soulsteads-workboard --install-browser --with-deps --screenshots artifacts/web
-      - name: Qualify human owner enrollment and existing sign-in
-        run: |
-          human_tmp="$(mktemp -d "$HOME/workboard-human-qa.XXXXXX")"
-          trap 'rm -rf -- "$human_tmp"' EXIT
-          export TMPDIR="$human_tmp"
-          uv run --locked scripts/validate_web.py target/release/soulsteads-workboard --human-only
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: web-browser-qa
           path: artifacts/web
           if-no-files-found: ignore
+
+  human-auth-browser:
+    # Run the added auth-specific journey on a supported runner with Chromium's
+    # sandbox enabled; never change kernel/AppArmor or browser isolation flags.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v6
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: workboard-human-auth-v1
+          cache-bin: 'false'
+      - run: cargo build --locked
+      - name: Qualify existing human sign-in and one-time enrollment
+        run: |
+          human_tmp="$(mktemp -d "$HOME/workboard-human-qa.XXXXXX")"
+          trap 'rm -rf -- "$human_tmp"' EXIT
+          export TMPDIR="$human_tmp"
+          uv run --locked scripts/validate_web.py target/debug/soulsteads-workboard --human-only --install-browser --with-deps
 
   macos-archive-qualification:
     runs-on: macos-15
