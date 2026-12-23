@@ -615,3 +615,47 @@ fn invalid_rpc_and_oversized_frames_do_not_corrupt_store() {
     assert!(serve(std::io::Cursor::new(frame), &mut out, server).is_err());
     assert!(out.is_empty());
 }
+
+#[test]
+fn stdio_boundary_and_original_request_ids_round_trip() {
+    use agent_workboard::{
+        Store,
+        mcp::{Server, serve},
+    };
+
+    // The Workboard limit includes the line ending. A migration must preserve
+    // the exact boundary and terminate on an oversized frame, not continue.
+    const FRAME_LIMIT: usize = 8 * 1024 * 1024;
+    let server = || Server::new(Store::open(":memory:").unwrap(), "a".into());
+    let mut frame = rpc(1, "ping", json!({})).to_string().into_bytes();
+    frame.resize(FRAME_LIMIT - 1, b' ');
+    frame.push(b'\n');
+    let mut out = vec![];
+    serve(std::io::Cursor::new(&frame), &mut out, server()).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&out).unwrap()["id"], 1);
+
+    frame.insert(FRAME_LIMIT - 1, b' ');
+    writeln!(frame, "{}", rpc(2, "ping", json!({}))).unwrap();
+    out.clear();
+    assert!(serve(std::io::Cursor::new(&frame), &mut out, server()).is_err());
+    assert!(out.is_empty());
+
+    let mut input = Vec::new();
+    let ids = [json!("fixture"), json!(7), json!(1.25), json!(u64::MAX)];
+    for id in &ids {
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":"ping"})
+        )
+        .unwrap();
+    }
+    out.clear();
+    serve(std::io::Cursor::new(&input), &mut out, server()).unwrap();
+    let received: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].clone())
+        .collect();
+    assert_eq!(received, ids);
+}
