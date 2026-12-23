@@ -6,11 +6,14 @@ const older = $("human-older");
 let active = null;
 let busy = false;
 
-function notice(message = "") {
-  $("human-error").textContent = message;
-  $("human-error").hidden = !message;
+function notice(message = "", tone = "error") {
+  const target = $("human-error");
+  target.textContent = message;
+  target.hidden = !message;
+  target.className = tone === "success" ? "human-success" : "error-banner";
+  target.setAttribute("role", tone === "success" ? "status" : "alert");
 }
-function loginPrompt(message = "") {
+function loginPrompt(message = "", tone = "error") {
   active = null;
   sessionStorage.removeItem("workboard-human-binding");
   $("human-view").hidden = true;
@@ -20,7 +23,7 @@ function loginPrompt(message = "") {
   older.hidden = true;
   enrollment.hidden = true;
   form.hidden = false;
-  notice(message);
+  notice(message, tone);
   $("human-username").focus();
 }
 function request(path, options = {}) {
@@ -56,7 +59,7 @@ enrollment.addEventListener("submit", async (event) => {
   try {
     const response = await request("enroll", {method:"POST",headers:{"Content-Type":"application/json"},body:data});
     if (response.status === 201) {
-      loginPrompt("Owner account created. Sign in with your new credentials.");
+      loginPrompt("Owner account created. Sign in with your new credentials.", "success");
       $("human-username").value = username;
       $("human-password").focus();
       return;
