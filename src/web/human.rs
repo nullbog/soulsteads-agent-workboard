@@ -1,4 +1,4 @@
-use super::{Database, Hub, admin_activity, asset, failure, query_replayable};
+use super::{Database, Hub, admin_activity, asset, failure, query_as_operator};
 use crate::accounts::{self, Accounts, Identity, Role};
 use crate::{Command, Error, store::OperatorSession};
 use axum::{
@@ -506,15 +506,15 @@ async fn command(
         Ok(input) => input,
         Err(rejected) => return error(rejected.status(), "Expected a bounded board command"),
     };
-    let response = query_replayable(db, true, move |store| match command {
+    let response = query_as_operator(db, operator, move |store, authority| match command {
         BoardCommand::Existing(command) => {
-            store.execute_as_operator(&operator, key.as_deref(), command)
+            store.execute_as_operator(authority, key.as_deref(), command)
         }
         BoardCommand::Private(PrivateBoardCommand::ProjectCreatePrivateFor {
             owner,
             name,
             description,
-        }) => store.create_private_as_operator(&operator, key.as_deref(), owner, name, description),
+        }) => store.create_private_as_operator(authority, key.as_deref(), owner, name, description),
     })
     .await;
     if response.status().is_success() {
@@ -558,7 +558,7 @@ async fn admit_operator(
         Err(denied) => return denied.into_response(),
     };
     // Read only the account database before body extraction or the board lock.
-    // The Store still rechecks the live role in its account transaction for
+    // The operator query still rechecks the live role in its account transaction for
     // execution and replay; this preflight snapshot does not confer authority.
     match identify(human.clone(), token.clone()).await {
         Ok(identity) if identity.role == Role::BoardOperator => {

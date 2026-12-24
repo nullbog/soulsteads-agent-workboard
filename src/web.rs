@@ -460,14 +460,39 @@ async fn query_replayable(
     redact: bool,
     f: impl FnOnce(&mut Store) -> Result<(Value, bool), Error> + Send + 'static,
 ) -> Response {
-    let result = tokio::task::spawn_blocking(move || {
-        let mut store = db
-            .lock()
-            .map_err(|_| Error::Invalid("observer unavailable".into()))?;
-        f(&mut store)
+    board_response(redact, move || with_board(&db, f)).await
+}
+
+fn with_board<T>(
+    db: &Database,
+    f: impl FnOnce(&mut Store) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let mut store = db
+        .lock()
+        .map_err(|_| Error::Invalid("observer unavailable".into()))?;
+    f(&mut store)
+}
+
+async fn query_as_operator(
+    db: Database,
+    operator: Arc<OperatorSession>,
+    f: impl FnOnce(&mut Store, &crate::accounts::AuthorizedOperator<'_>) -> Result<(Value, bool), Error>
+    + Send
+    + 'static,
+) -> Response {
+    // Reserve and validate the account first. Keep it reserved while waiting
+    // for the board and through the snapshot, write commit, or receipt replay.
+    board_response(true, move || {
+        operator.protect(|authority| with_board(&db, |store| f(store, authority)))
     })
-    .await;
-    match result {
+    .await
+}
+
+async fn board_response(
+    redact: bool,
+    f: impl FnOnce() -> Result<(Value, bool), Error> + Send + 'static,
+) -> Response {
+    match tokio::task::spawn_blocking(f).await {
         Ok(Ok((mut value, replayed))) => {
             if redact {
                 redact_leases(&mut value);
@@ -493,14 +518,27 @@ async fn query_board(
     session: Option<Extension<Session>>,
     f: impl FnOnce(&mut Store, BoardRead<'_>) -> Result<Value, Error> + Send + 'static,
 ) -> Response {
-    query(db, true, move |store| match session.map(|e| e.0) {
+    match session.map(|e| e.0) {
         Some(Session::Human(_, Some(operator))) => {
-            operator.protect(|_| f(store, BoardRead::Operator))
+            query_as_operator(db, operator, move |store, authority| {
+                f(
+                    store,
+                    BoardRead::Operator {
+                        _authority: authority,
+                    },
+                )
+                .map(|value| (value, false))
+            })
+            .await
         }
-        Some(Session::Agent(_, token)) => f(store, BoardRead::Key(Some(&token))),
-        _ => f(store, BoardRead::Key(None)),
-    })
-    .await
+        Some(Session::Agent(_, token)) => {
+            query(db, true, move |store| {
+                f(store, BoardRead::Key(Some(&token)))
+            })
+            .await
+        }
+        _ => query(db, true, move |store| f(store, BoardRead::Key(None))).await,
+    }
 }
 async fn overview(
     State(db): State<Database>,
@@ -803,6 +841,166 @@ mod admin_tests {
     };
     use sha2::{Digest, Sha256};
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn account_writer_contention_does_not_block_board_workers() {
+        use crate::accounts::{Change, Role};
+        use rusqlite::{Connection, TransactionBehavior};
+        use std::os::unix::fs::DirBuilderExt;
+
+        const PASSWORD: &str = "synthetic operator password";
+        const HOST: &str = "127.0.0.1:9012";
+        const ORIGIN: &str = "http://127.0.0.1:9012";
+        let dir = tempfile::tempdir_in(std::env::var_os("HOME").unwrap()).unwrap();
+        let account_dir = dir.path().join("humans");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&account_dir)
+            .unwrap();
+        Accounts::bootstrap(&account_dir, "admin", PASSWORD).unwrap();
+        let mut accounts = Accounts::open(&account_dir).unwrap();
+        accounts
+            .change(
+                "admin",
+                PASSWORD,
+                "planner",
+                Change::Create(Role::BoardOperator, PASSWORD),
+            )
+            .unwrap();
+
+        let (waiting, mut waits) = tokio::sync::mpsc::unbounded_channel();
+        let (resume, resumes) = std::sync::mpsc::channel();
+        let resumes = Mutex::new(resumes);
+        accounts.on_operator_contention(move || {
+            waiting.send(()).unwrap();
+            resumes
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+        });
+        let human = human::Human::new(accounts, HOST.parse().unwrap(), None, true).unwrap();
+        let mut store = Store::open(dir.path().join("board.db"))
+            .unwrap()
+            .allow_private_project_creation();
+        let mut apply = |command| {
+            store
+                .execute("worker", serde_json::from_value(command).unwrap())
+                .unwrap()
+        };
+        apply(json!({"op":"agent_register","id":"worker","name":"Worker"}));
+        apply(json!({"op":"project_create","key":"QA","name":"Public project"}));
+        apply(json!({"op":"issue_create","project":"QA","kind":"task","title":"Worker issue"}));
+        let key = apply(json!({"op":"api_key_create","agent":"worker","label":"Worker key"}));
+        let key = key["api_key"].as_str().unwrap();
+        let app = router_with_access(
+            Arc::new(Mutex::new(store)),
+            Arc::new(Hub::new()),
+            ActivityAdmin(None),
+            BoardViewer(None),
+            Some(human),
+        );
+        let browser = |method, path| {
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, HOST)
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::CONTENT_TYPE, "application/json")
+        };
+        let login = app
+            .clone()
+            .oneshot(
+                browser("POST", "/api/human/login")
+                    .body(Body::from(
+                        json!({"username":"planner","password":PASSWORD}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(login.status(), 200);
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let login: Value =
+            serde_json::from_slice(&to_bytes(login.into_body(), 512).await.unwrap()).unwrap();
+        let binding = login["binding"].as_str().unwrap();
+        let mut admin = Connection::open(account_dir.join("accounts.sqlite3")).unwrap();
+        let mut stalled = Vec::new();
+        for (method, path, data) in [
+            ("GET", "/api/overview", Value::Null),
+            (
+                "POST",
+                "/api/human/commands",
+                json!({"op":"comment_add","key":"QA-1","body":"Operator comment"}),
+            ),
+            (
+                "POST",
+                "/api/human/commands",
+                json!({"op":"project_create_private_for","owner":"worker","name":"Restricted project"}),
+            ),
+        ] {
+            let account_write = admin
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap();
+            assert_eq!(
+                account_write
+                    .execute(
+                        "UPDATE accounts SET generation=generation+1 WHERE username='admin'",
+                        []
+                    )
+                    .unwrap(),
+                1
+            );
+            let request = browser(method, path)
+                .header(header::COOKIE, &cookie)
+                .header("X-Workboard-Session-Binding", binding)
+                .body(Body::from(data.to_string()))
+                .unwrap();
+            let operator = tokio::spawn(app.clone().oneshot(request));
+            tokio::time::timeout(Duration::from_secs(5), waits.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!operator.is_finished());
+
+            let worker = app.clone().oneshot(
+                Request::post("/api/commands")
+                    .header(header::AUTHORIZATION, format!("Bearer {key}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"op":"comment_add","key":"QA-1","body":"Worker made progress"}"#,
+                    ))
+                    .unwrap(),
+            );
+            let progress = tokio::time::timeout(Duration::from_secs(2), worker).await;
+            account_write.commit().unwrap();
+            resume.send(()).unwrap();
+            let response = operator.await.unwrap().unwrap();
+            assert_eq!(response.status(), 200, "{method} {path}: {data}");
+            match progress {
+                Ok(response) => {
+                    let response = response.unwrap();
+                    assert_eq!(response.status(), 200);
+                    let value: Value = serde_json::from_slice(
+                        &to_bytes(response.into_body(), 4096).await.unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(value["actor"], "worker");
+                }
+                Err(_) => stalled.push((method, path, data)),
+            }
+        }
+        assert!(
+            stalled.is_empty(),
+            "worker stalled during account contention: {stalled:?}"
+        );
+    }
 
     #[tokio::test]
     async fn dashboard_viewer_is_read_only_and_has_no_agent_identity() {

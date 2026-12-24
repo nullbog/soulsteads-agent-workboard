@@ -67,6 +67,22 @@ def validate(binary, chromium):
                 with browser.new_context() as context:
                     page = context.new_page()
                     errors = []
+                    # Drain competing reads before releasing the command denial.
+                    page.add_init_script("""(() => {
+                        const fetch = window.fetch.bind(window);
+                        window.pendingFixtureReads = 0;
+                        window.freezeFixtureReads = false;
+                        window.fetch = async (url, options) => {
+                            const path = new URL(url, location.href).pathname;
+                            if (!path.startsWith('/api/') || (options?.method || 'GET') !== 'GET') {
+                                return fetch(url, options);
+                            }
+                            if (window.freezeFixtureReads) throw new TypeError('Fixture read paused');
+                            window.pendingFixtureReads++;
+                            try { return await fetch(url, options); }
+                            finally { window.pendingFixtureReads--; }
+                        };
+                    })()""")
                     page.on("pageerror", lambda error: errors.append(str(error)))
                     requests = []
                     page.on("request", lambda request: requests.append(request))
@@ -123,30 +139,67 @@ def validate(binary, chromium):
                     members = page.get_by_role("form", name="Private project access")
                     expect(members).to_be_visible()
                     expect(members.get_by_text("No additional members")).to_be_visible()
+                    endpoint = origin + "/api/human/commands"
+                    grant_keys = []
+
+                    def lose_grant_reply(route):
+                        grant_keys.append(route.request.headers["idempotency-key"])
+                        accepted = route.fetch()
+                        assert accepted.ok, accepted.text()
+                        route.abort("connectionfailed")
+
+                    page.route(endpoint, lose_grant_reply, times=1)
                     members.get_by_label("Member agent").select_option("planner")
                     page.once("dialog", lambda dialog: dialog.accept())
-                    with page.expect_response(lambda reply: reply.url == origin + "/api/human/commands") as granting:
-                        members.get_by_role("button", name="Grant access").click()
+                    members.get_by_role("button", name="Grant access").click()
+                    expect(members.get_by_text("Members: planner", exact=True)).to_be_visible()
+                    for action in ("Revoke access", "Grant access"):
+                        members.get_by_label("Member agent").select_option("planner")
+                        page.once("dialog", lambda dialog: dialog.accept())
+                        with page.expect_response(lambda reply: reply.url == endpoint) as granting:
+                            members.get_by_role("button", name=action).click()
+                        assert granting.value.ok, granting.value.text()
+                        if action == "Revoke access":
+                            expect(members.get_by_text("No additional members")).to_be_visible()
                     assert granting.value.ok, granting.value.text()
+                    assert granting.value.request.headers["idempotency-key"] not in grant_keys
+                    assert granting.value.headers.get("idempotent-replayed") is None
                     expect(members.get_by_text("Members: planner", exact=True)).to_be_visible()
                     assert any(record["key"] == created["key"] for record in run({"op": "project_list"}, key))
                     assert not errors, errors
                     print("Chromium: private creation and membership controls persisted the named action", flush=True)
                     page.get_by_role("button", name="Issue board").click()
+                    expect(page.locator("#private-project-owner")).to_be_empty()
+                    expect(page.locator("#private-project-members")).to_be_empty()
+                    expect(members.locator('select[name="agent"] option[value="planner"]')).to_have_count(0)
                     page.locator("#project").select_option(project)
                     card.click()
                     page.get_by_role("textbox", name="Comment").fill("Must not be saved after revocation")
-                    endpoint = origin + "/api/human/commands"
+                    held = []
 
-                    def revoke_then_forward(route):
-                        cli(["accounts", "--as", "owner", "revoke-sessions", "planner"], admin + "\n")
-                        route.continue_()
+                    def hold_command(route):
+                        held.append(route)
+                        page.evaluate("() => { window.operatorCommandHeld = true; }")
 
-                    page.route(endpoint, revoke_then_forward, times=1)
+                    page.route(endpoint, hold_command, times=1)
+                    page.get_by_role("button", name="Add comment").click()
+                    page.wait_for_function("() => window.operatorCommandHeld")
+                    page.keyboard.press("Escape")
+                    page.evaluate("() => { window.freezeFixtureReads = true; }")
+                    page.wait_for_function("() => window.pendingFixtureReads === 0")
+                    page.locator("#project").select_option("QA")
+                    expect(page.locator("#project")).to_have_value("QA")
+                    cli(["accounts", "--as", "owner", "revoke-sessions", "planner"], admin + "\n")
+                    denied = held[0].fetch()
+                    assert denied.status == 401
+                    expect(page.locator("#observer-mode")).to_have_text("Signed in as planner · Board Operator")
                     with page.expect_response(lambda reply: reply.url == endpoint) as revoked:
-                        page.get_by_role("button", name="Add comment").click()
+                        held[0].fulfill(response=denied)
                     assert revoked.value.status == 401
                     expect(page.get_by_role("link", name="Sign in with a local account")).to_be_visible()
+                    expect(page.locator("#private-project-owner")).to_be_empty()
+                    expect(page.locator("#private-project-members")).to_be_empty()
+                    expect(members.locator('select[name="agent"] option[value="planner"]')).to_have_count(0)
                     assert run({"op": "events", "key": issue}, key) == events
                     print("Chromium: a write already submitted by a revoked tab returned 401 and appended no event", flush=True)
                 with browser.new_context(viewport={"width": 390, "height": 844}) as context:

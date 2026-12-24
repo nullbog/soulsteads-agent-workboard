@@ -437,19 +437,21 @@ impl<'a> From<Option<&'a str>> for Scope<'a> {
 
 pub(crate) enum BoardRead<'a> {
     Key(Option<&'a str>),
-    Operator,
+    Operator {
+        _authority: &'a crate::accounts::AuthorizedOperator<'a>,
+    },
 }
 impl BoardRead<'_> {
     fn agent(&self, tx: &Connection) -> Result<Option<String>> {
         match self {
             Self::Key(token) => Store::authenticated_actor(tx, *token),
-            Self::Operator => Ok(None),
+            Self::Operator { .. } => Ok(None),
         }
     }
     fn scope<'a>(&self, agent: &'a Option<String>) -> Scope<'a> {
         match self {
             Self::Key(_) => agent.as_deref().into(),
-            Self::Operator => Scope::Operator,
+            Self::Operator { .. } => Scope::Operator,
         }
     }
 }
@@ -464,7 +466,7 @@ impl OperatorSession {
     }
     pub(crate) fn protect<T>(
         &self,
-        f: impl FnOnce(crate::accounts::Identity) -> Result<T>,
+        f: impl FnOnce(&crate::accounts::AuthorizedOperator<'_>) -> Result<T>,
     ) -> Result<T> {
         self.accounts
             .with_operator(&self.token, f)
@@ -995,52 +997,50 @@ impl Store {
 
     pub(crate) fn execute_as_operator(
         &mut self,
-        session: &OperatorSession,
+        authority: &crate::accounts::AuthorizedOperator<'_>,
         key: Option<&str>,
         command: Command,
     ) -> Result<(Value, bool)> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        session.protect(|identity| {
-            // A positive allowlist, not a carve-out in the machine dispatcher.
-            use Command::*;
-            let allowed = match &command {
-                AgentRegister { .. }
-                | AgentSetActive { .. }
-                | ProjectCreate { .. }
-                | ProjectMemberGrant { .. }
-                | ProjectMemberRevoke { .. }
-                | IssueCreate { .. }
-                | CommentAdd { .. }
-                | IssueAssign { .. }
-                | IssueReview { .. }
-                | LinkAdd { .. }
-                | LinkRemove { .. }
-                | SprintCreate { .. }
-                | SprintTransition { .. } => true,
-                IssueUpdate { lease_token, .. } | IssueTransition { lease_token, .. } => {
-                    lease_token.is_none()
-                }
-                _ => false,
-            };
-            if !allowed {
-                return Err(Error::Forbidden(
-                    "This operation is not available to the browser Board Operator".into(),
-                ));
+        // A positive allowlist, not a carve-out in the machine dispatcher.
+        use Command::*;
+        let allowed = match &command {
+            AgentRegister { .. }
+            | AgentSetActive { .. }
+            | ProjectCreate { .. }
+            | ProjectMemberGrant { .. }
+            | ProjectMemberRevoke { .. }
+            | IssueCreate { .. }
+            | CommentAdd { .. }
+            | IssueAssign { .. }
+            | IssueReview { .. }
+            | LinkAdd { .. }
+            | LinkRemove { .. }
+            | SprintCreate { .. }
+            | SprintTransition { .. } => true,
+            IssueUpdate { lease_token, .. } | IssueTransition { lease_token, .. } => {
+                lease_token.is_none()
             }
-            if let Some(key) = key {
-                idempotency_key(key)?;
-            }
-            // ':' is forbidden in all agent and CLI actor identifiers.
-            let actor = format!("human:{}", identity.username);
-            Self::execute_admitted(tx, &actor, None, Some(&identity.username), key, command)
-        })
+            _ => false,
+        };
+        if !allowed {
+            return Err(Error::Forbidden(
+                "This operation is not available to the browser Board Operator".into(),
+            ));
+        }
+        if let Some(key) = key {
+            idempotency_key(key)?;
+        }
+        // ':' is forbidden in all agent and CLI actor identifiers.
+        let actor = format!("human:{}", authority.username());
+        Self::execute_admitted(tx, &actor, None, Some(authority.username()), key, command)
     }
 
     pub(crate) fn create_private_as_operator(
         &mut self,
-        session: &OperatorSession,
+        authority: &crate::accounts::AuthorizedOperator<'_>,
         key: Option<&str>,
         owner: String,
         name: String,
@@ -1050,33 +1050,31 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        session.protect(|identity| {
-            if !enabled {
-                return Err(invalid("private project creation is disabled"));
-            }
-            if let Some(key) = key {
-                idempotency_key(key)?;
-            }
-            let actor = format!("human:{}", identity.username);
-            let hash = hash_request(
-                key,
-                &("project_create_private_for", &owner, &name, &description),
+        if !enabled {
+            return Err(invalid("private project creation is disabled"));
+        }
+        if let Some(key) = key {
+            idempotency_key(key)?;
+        }
+        let actor = format!("human:{}", authority.username());
+        let hash = hash_request(
+            key,
+            &("project_create_private_for", &owner, &name, &description),
+        )?;
+        // No project ID exists yet. The receipt is reachable only by the
+        // named browser principal, not through a local or machine actor.
+        finish_command(tx, &actor, None, key.zip(hash), |tx| {
+            active_agent(tx, &owner)?;
+            let project = create_private_project(tx, &owner, name, description)?;
+            private_event(
+                tx,
+                &project.key,
+                &actor,
+                None,
+                "private_project_created",
+                json!({"owner":owner}),
             )?;
-            // No project ID exists yet. The receipt is reachable only by the
-            // named browser principal, not through a local or machine actor.
-            finish_command(tx, &actor, None, key.zip(hash), |tx| {
-                active_agent(tx, &owner)?;
-                let project = create_private_project(tx, &owner, name, description)?;
-                private_event(
-                    tx,
-                    &project.key,
-                    &actor,
-                    None,
-                    "private_project_created",
-                    json!({"owner":owner}),
-                )?;
-                Ok(private_project_value(project, &owner))
-            })
+            Ok(private_project_value(project, &owner))
         })
     }
 

@@ -112,8 +112,23 @@ pub enum Change<'a> {
     Revoke,
 }
 
+/// Authority to act as a Board Operator while the account transaction is held.
+pub(crate) struct AuthorizedOperator<'a> {
+    identity: Identity,
+    _reservation: &'a rusqlite::Transaction<'a>,
+}
+
+impl AuthorizedOperator<'_> {
+    pub(crate) fn username(&self) -> &str {
+        &self.identity.username
+    }
+}
+
 #[derive(Clone)]
-pub struct Accounts(PathBuf);
+pub struct Accounts(
+    PathBuf,
+    #[cfg(test)] Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
+);
 
 fn validate_dir(dir: &Path) -> Result<(), Error> {
     let uid = unsafe { libc::geteuid() };
@@ -402,7 +417,11 @@ impl Accounts {
     }
 
     pub fn open(dir: &Path) -> Result<Self, Error> {
-        let result = Self(dir.to_path_buf());
+        let result = Self(
+            dir.to_path_buf(),
+            #[cfg(test)]
+            None,
+        );
         result.connection()?;
         Ok(result)
     }
@@ -496,6 +515,11 @@ impl Accounts {
         identify(&self.connection()?, token)
     }
 
+    #[cfg(test)]
+    pub(crate) fn on_operator_contention(&mut self, hook: impl Fn() + Send + Sync + 'static) {
+        self.1 = Some(std::sync::Arc::new(hook));
+    }
+
     // A separate SQLite database owns account lifecycle. Hold its writer
     // reservation over the protected board operation so a completed revoke,
     // replacement login or demotion cannot slip between admission and commit.
@@ -503,15 +527,32 @@ impl Accounts {
     pub(crate) fn with_operator<T>(
         &self,
         token: &str,
-        operation: impl FnOnce(Identity) -> T,
+        operation: impl FnOnce(&AuthorizedOperator<'_>) -> T,
     ) -> Result<T, Error> {
         let mut conn = self.connection()?;
+        #[cfg(test)]
+        if let Some(hook) = &self.1 {
+            // Signal only after SQLite confirms the account writer is busy.
+            conn.busy_timeout(Duration::ZERO)?;
+            let error = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .expect_err("test account writer must hold a reservation");
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+            conn.busy_timeout(Duration::from_secs(5))?;
+            hook();
+        }
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let identity = identify(&tx, token)?.ok_or(Error::Credentials)?;
         if identity.role != Role::BoardOperator {
             return Err(Error::Forbidden);
         }
-        Ok(operation(identity))
+        Ok(operation(&AuthorizedOperator {
+            identity,
+            _reservation: &tx,
+        }))
     }
     pub(crate) fn logout(&self, token: &str) -> Result<bool, Error> {
         let Some(hash) = digest(token) else {

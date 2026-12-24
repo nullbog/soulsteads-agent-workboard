@@ -135,6 +135,7 @@ let metricsExpired = -1;
 const agentWorkloads = new WeakMap();
 let agentRosterPending = null;
 let agentRosterReadback = null;
+const membershipReadbacks = new Map();
 let writerAgent = null;
 let writerAuthVersion = -1;
 let issueActionNotice = "";
@@ -372,20 +373,29 @@ function currentPrivateProject() {
 function syncPrivatePlanning(projectReady) {
   const create = $("#create-private-project-form");
   const members = $("#private-project-members-form");
-  const project = projectReady ? currentPrivateProject() : null;
-  create.hidden = !(boardOperator() && snapshot?.private_creation_enabled);
+  const planning = view === "planning";
+  const project = planning && projectReady ? currentPrivateProject() : null;
+  create.hidden = !(planning && boardOperator() && snapshot?.private_creation_enabled);
   members.hidden = !project;
   if (!create.hidden && !create.hasAttribute("data-saving")) {
     replaceOptions(create.elements.namedItem("owner"), snapshot.agents.filter((agent) => agent.active)
       .map((agent) => [agent.id, `${agent.name} (@${agent.id})`]), "Choose an active agent");
   }
   const scope = project?.key || "";
+  if (!project) {
+    delete members.dataset.project;
+    members.reset();
+    setManagementStatus(members, "");
+    $("#private-project-owner").textContent = "";
+    $("#private-project-members").textContent = "";
+    replaceOptions(members.elements.namedItem("agent"), [], "Choose an agent");
+    return;
+  }
   if (members.dataset.project !== scope && !members.hasAttribute("data-saving")) {
     members.dataset.project = scope;
     members.reset();
     setManagementStatus(members, "");
   }
-  if (!project) return;
   const membership = snapshot.project_members;
   $("#private-project-owner").textContent = `Owner: ${project.owner} (cannot be removed)`;
   $("#private-project-members").textContent = membership.length ? `Members: ${membership.join(", ")}` : "No additional members";
@@ -394,6 +404,9 @@ function syncPrivatePlanning(projectReady) {
       .filter((agent) => agent.id !== project.owner && (agent.active || membership.includes(agent.id)))
       .map((agent) => [agent.id, `${agent.name} (@${agent.id})${membership.includes(agent.id) ? " · member" : ""}`]),
     "Choose an agent");
+    for (const button of members.querySelectorAll('button[type="submit"]')) {
+      button.disabled = membershipReadbacks.has(scope);
+    }
   }
 }
 async function discoverWriter(version = authVersion) {
@@ -493,11 +506,15 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   const credential = token;
   const operator = boardOperator();
   const target = targetIssue;
-  const sameScope = () => version === authVersion && projectVersion === projectDisplayVersion;
-  const current = () => sameScope() && credential === token && operator === boardOperator() && project === selectedProject &&
+  const sameSession = () => version === authVersion && credential === token && operator === boardOperator();
+  const sameScope = () => sameSession() && projectVersion === projectDisplayVersion;
+  const current = () => sameScope() && project === selectedProject &&
     (!target || (target === detailKey && issueVersion === detailVersion));
-  const identity = JSON.stringify([operator ? `human:${operator.username}` : writerAgent.id, target || null, command]);
-  const operation = operations.get(identity) || newOperation();
+  const membershipProject = ["project_member_grant", "project_member_revoke"].includes(command.op) ? command.project : null;
+  if (membershipProject && membershipReadbacks.has(membershipProject)) return;
+  // Once observed again, the next membership change is a new intent, never a replay.
+  const identity = membershipProject ? null : JSON.stringify([operator ? `human:${operator.username}` : writerAgent.id, target || null, command]);
+  const operation = (identity && operations.get(identity)) || newOperation();
   if (operation.busy || operation.accepted) {
     setManagementStatus(form, operation.busy ? "This command is already being submitted." :
       "Workboard already accepted this sprint change. Refresh to see the current state.");
@@ -508,7 +525,7 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
     return;
   }
   operation.busy = true;
-  operations.set(identity, operation);
+  if (identity) operations.set(identity, operation);
   let accepted = false;
   const retainedAction = command.op === "issue_review"
     ? form.querySelector(command.approved ? '[value="approve"]' : '[value="request_changes"]')
@@ -527,6 +544,10 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   try {
     const result = await postCommand(command, credential, operation.key, operator);
     accepted = true;
+    if (membershipProject && sameSession()) {
+      membershipReadbacks.set(membershipProject, operation);
+      wake();
+    }
     // Sprint transitions only move forward. A stale snapshot can remount the
     // previous action before readback; never send that transition a second time.
     if (command.op === "sprint_transition") operation.accepted = true;
@@ -549,13 +570,17 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   } catch (error) {
     const uncertain = error.uncertain || error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError || error instanceof SyntaxError;
     if (!accepted && !uncertain) operations.delete(identity);
-    if (!current()) return;
-    if (error.unauthorized) {
+    if (error.unauthorized && sameSession()) {
       authPrompt(error.message);
       return;
     }
+    if (membershipProject && uncertain && !accepted && sameSession()) {
+      membershipReadbacks.set(membershipProject, operation);
+      wake();
+    }
+    if (!current()) return;
     const message = accepted ? `${successMessage} Refresh to see the saved state.` : uncertain
-      ? `${error.message} The result is unknown. Check the current state before retrying the same command in this tab. The browser did not retry it.`
+      ? `${error.message} The result is unknown. ${membershipProject ? "Check the refreshed membership before choosing another change." : "Check the current state before retrying the same command in this tab."} The browser did not retry it.`
       : error.message;
     setManagementStatus(form, message, "error");
     if (target) issueActionNotice = message;
@@ -600,6 +625,7 @@ function authPrompt(message = "") {
   writerAuthVersion = -1;
   operations.clear();
   agentRosterPending = agentRosterReadback = null;
+  membershipReadbacks.clear();
   $("#register-agent-form").reset();
   setNotice($("#agent-roster-status"), "");
   sprintDrafts.clear();
@@ -914,6 +940,7 @@ async function refresh(initial = null) {
   const requestedProject = selectedProject;
   const requestedAuth = authVersion;
   const rosterReadback = initial ? null : agentRosterReadback;
+  const membershipReadback = initial ? null : membershipReadbacks.get(requestedProject);
   try {
     await discoverWriter(requestedAuth);
     if (authVersion !== requestedAuth || selectedProject !== requestedProject) return;
@@ -961,6 +988,11 @@ async function refresh(initial = null) {
         ).values(),
       ];
     snapshot = data;
+    if (membershipReadback && membershipReadbacks.get(requestedProject) === membershipReadback &&
+        data.project === requestedProject && Array.isArray(data.project_members)) {
+      membershipReadbacks.delete(requestedProject);
+      signature = "";
+    }
     // Only an overview started after the command settled can unlock toggles.
     // Use the state it actually reports, even if another actor changed it.
     if (rosterReadback && agentRosterReadback === rosterReadback &&

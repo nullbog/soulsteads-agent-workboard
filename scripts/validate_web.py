@@ -2090,12 +2090,16 @@ if __name__ == "__main__":
     if args.install_browser:
         subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"] + (["--with-deps"] if args.with_deps else []), check=True)
     if args.human_only:
+        from validate_agent_roster import validate as validate_agent_roster
+        from validate_board_operator import validate as validate_board_operator
         from validate_human_auth import validate_human_auth
         from validate_owner_enrollment import validate_owner_enrollment
 
         binary = Path(args.binary).resolve(strict=True)
         validate_owner_enrollment(binary, args.chromium)
         validate_human_auth(binary, args.chromium)
+        validate_board_operator(binary, args.chromium)
+        validate_agent_roster(binary, args.chromium)
         sys.exit(0)
     validate_private_projects(Path(args.binary).resolve(strict=True), args.chromium)
     if args.private_projects_only:

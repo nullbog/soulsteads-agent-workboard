@@ -53,7 +53,7 @@ jobs:
           prefix-key: workboard-human-auth-v1
           cache-bin: 'false'
       - run: cargo build --locked
-      - name: Qualify existing human sign-in and one-time enrollment
+      - name: Qualify human sign-in, enrollment, operator access, and roster management
         run: |
           human_tmp="$(mktemp -d "$HOME/workboard-human-qa.XXXXXX")"
           trap 'rm -rf -- "$human_tmp"' EXIT
