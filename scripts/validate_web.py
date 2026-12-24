@@ -1925,6 +1925,8 @@ def validate_private_projects(binary, chromium):
         cli({"op": "issue_create", "project": "OPEN", "kind": "task", "title": "Legacy public control"})
         project = cli({"op": "project_create_private", "name": "Private browser fixture"}, keys["owner"])["key"]
         cli({"op": "issue_create", "project": project, "kind": "task", "title": "Protected issue fixture"}, keys["owner"])
+        sprint_name = "Private sprint fixture"
+        cli({"op": "sprint_create", "project": project, "name": sprint_name}, keys["owner"])
         grant = {"op": "project_member_grant", "project": project, "agent": "reviewer"}
         revoke = {**grant, "op": "project_member_revoke"}
         process = subprocess.Popen(args + ["web", "--listen", "127.0.0.1:0"], env=env,
@@ -1954,11 +1956,101 @@ def validate_private_projects(binary, chromium):
                                 picker.select_option(project)
                             expect(secret).to_be_visible()
                             expect(public).to_have_count(0)
+                            if width == 1280:
+                                page.locator("#create-issue").click()
+                                expect(page.locator("#create-issue-project-context")).to_contain_text("Private browser fixture")
+                                page.get_by_role("button", name="Close create issue form", exact=True).click()
+                                scoped = f"{origin}/api/overview?project={project}"
+                                fallback = f"{origin}/api/overview"
+
+                                def unavailable(route):
+                                    route.abort("connectionfailed")
+
+                                page.route(scoped, unavailable)
+                                page.locator("#refresh").click()
+                                expect(page.locator("#error")).to_contain_text("Showing the last received data")
+                                expect(secret).to_be_visible()
+                                page.unroute(scoped, unavailable)
+                                held_fallback = []
+
+                                def hold_fallback(route):
+                                    held_fallback.append(route)
+                                    page.evaluate("() => { window.fallbackHeld = true; }")
+
+                                page.route(fallback, hold_fallback)
+                                held_sprint = []
+                                commands = f"{origin}/api/commands"
+
+                                def hold_sprint_response(route):
+                                    if route.request.post_data_json.get("op") == "sprint_transition":
+                                        response = route.fetch()
+                                        assert response.ok, response.status
+                                        held_sprint.append((route, response))
+                                        page.evaluate("() => { window.sprintResponseHeld = true; }")
+                                    else:
+                                        route.continue_()
+
+                                page.route(commands, hold_sprint_response)
+                                page.get_by_role("button", name="Projects & sprints").click()
+                                sprint = page.get_by_role("article", name=sprint_name)
+                                with page.expect_request(lambda r: r.url == commands and r.method == "POST"):
+                                    sprint.get_by_role("button", name="Start sprint").click()
+                                expect(page.locator("#planning-status")).to_contain_text("Submitting once")
+                                page.wait_for_function("() => window.sprintResponseHeld")
+                                assert len(held_sprint) == 1
                             cli(revoke, keys["owner"])
+                            if width == 1280:
+                                page.wait_for_function("() => window.fallbackHeld")
+                                expect(secret).to_have_count(0)
+                                expect(picker.locator(f'option[value="{project}"]')).to_have_count(0)
+                                expect(page.locator("#create-issue-project-context")).to_be_empty()
+                                route, response = held_sprint.pop()
+                                with page.expect_response(lambda r: r.url == commands and r.request.method == "POST"):
+                                    route.fulfill(response=response)
+                                page.wait_for_function("() => [...operations.values()].some(op => op.accepted && !op.busy)")
+                                expect(page.locator("#planning-status")).to_be_empty()
+                                page.unroute(commands, hold_sprint_response)
+                                assert len(held_fallback) == 1
+                                # Keep servicing later requests as failures until the error is shown.
+                                page.route(fallback, unavailable)
+                                held_fallback.pop().abort("connectionfailed")
+                                expect(page.locator("#error")).to_contain_text("Unable to sync this project")
+                                page.unroute(fallback)
                             expect(public).to_be_visible(timeout=8000)
                             expect(secret).to_have_count(0)
                             expect(picker.get_by_role("option").filter(has_text="Private browser fixture")).to_have_count(0)
                             print(f"{width}px: granted reviewer switched to private project; revocation removed its board and picker entry", flush=True)
+                    cli(grant, keys["owner"])
+                    with browser.new_context() as context:
+                        page = context.new_page()
+                        page.goto(f"{origin}/?project=OPEN&issue={project}-1")
+                        page.get_by_label("Workboard key", exact=True).fill(keys["reviewer"])
+                        page.get_by_role("button", name="Connect to workboard").click()
+                        dialog = page.get_by_role("dialog")
+                        expect(dialog.get_by_role("heading", name="Protected issue fixture", exact=True)).to_be_visible()
+                        detail_url = f"{origin}/api/issues/{project}-1"
+                        held_reads = []
+
+                        def hold_detail_reads(route):
+                            if len(held_reads) < 2:
+                                held_reads.append(route)
+                                if len(held_reads) == 2:
+                                    page.evaluate("() => { window.detailReadsHeld = true; }")
+                            else:
+                                route.abort("connectionfailed")
+
+                        page.route(detail_url, hold_detail_reads)
+                        page.evaluate("() => { void refreshDetail(); void refreshDetail(); }")
+                        page.wait_for_function("() => window.detailReadsHeld")
+                        cli(revoke, keys["owner"])
+                        held_reads[1].abort("connectionfailed")
+                        denied = held_reads[0].fetch()
+                        assert denied.status == 404, denied.status
+                        held_reads[0].fulfill(response=denied)
+                        expect(dialog).not_to_be_visible()
+                        expect(page.locator("#detail-content")).to_be_empty()
+                        expect(page.get_by_role("button", name="OPEN-1: Legacy public control", exact=True)).to_be_visible()
+                        print("Revocation cleared an already-open issue over a still-available board", flush=True)
                     for token, prefix in ((keys["outsider"], "/api"), (viewer, "/api"), (activity, "/api/admin")):
                         api = playwright.request.new_context(base_url=origin, extra_http_headers={"Authorization": "Bearer " + token})
                         try:

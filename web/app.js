@@ -90,6 +90,7 @@ let adminSession = null;
 let humanViewer = null;
 let authVersion = 0;
 let selectedProject = params.get("project") || "";
+let projectDisplayVersion = 0;
 let selectedSprint = params.get("sprint") || "";
 function workspaceView(query) {
   const requested = query.get("view");
@@ -435,9 +436,11 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   const version = authVersion;
   const issueVersion = detailVersion;
   const project = selectedProject;
+  const projectVersion = projectDisplayVersion;
   const credential = token;
   const target = targetIssue;
-  const current = () => version === authVersion && credential === token && project === selectedProject &&
+  const sameScope = () => version === authVersion && projectVersion === projectDisplayVersion;
+  const current = () => sameScope() && credential === token && project === selectedProject &&
     (!target || (target === detailKey && issueVersion === detailVersion));
   const identity = JSON.stringify([writerAgent.id, target || null, command]);
   const operation = operations.get(identity) || newOperation();
@@ -474,10 +477,10 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
     // previous action before readback; never send that transition a second time.
     if (command.op === "sprint_transition") operation.accepted = true;
     else operations.delete(identity);
-    if (version === authVersion && (command.op === "comment_add" || command.op === "issue_create")) form.reset();
+    if (sameScope() && (command.op === "comment_add" || command.op === "issue_create")) form.reset();
     // A successful sprint write may finish after the user switches projects.
     // Clear only the saved project's draft, never the form now on screen.
-    if (version === authVersion && command.op === "sprint_create") sprintDrafts.delete(command.project);
+    if (sameScope() && command.op === "sprint_create") sprintDrafts.delete(command.project);
     if (!current()) return;
     delete form.dataset.dirty;
     if (retainedAction) form.dataset.acceptedRevision = result.revision;
@@ -788,6 +791,59 @@ function selectProjectWithSprintDraft(next) {
 function overviewPath() {
   return `/api/overview${selectedProject ? `?project=${encodeURIComponent(selectedProject)}` : ""}`;
 }
+function discardUnavailableProject(project) {
+  // A write may still settle, but it no longer owns this view or its notices.
+  projectDisplayVersion++;
+  stopStream();
+  snapshot = null;
+  signature = "";
+  activityExtra = [];
+  activityCursor = null;
+  activityLoaded = false;
+  activityPageRequest = null;
+  pendingDetail = null;
+  discardUnavailableDetail();
+  sprintDrafts.delete(project);
+  $("#create-sprint-form").reset();
+  const createDialog = $("#create-issue-dialog");
+  if (createDialog.open) createDialog.close();
+  const createForm = $("#create-issue-form");
+  createForm.reset();
+  delete createForm.dataset.dirty;
+  createForm.elements.namedItem("project").value = "";
+  $("#create-issue-project-context").textContent = "";
+  $("#create-issue-criteria").replaceChildren();
+  $("#create-issue-labels").replaceChildren();
+  setManagementStatus(createForm, "");
+  replaceOptions(createForm.elements.namedItem("sprint"), [], "No sprint");
+  syncCreateSprintValidity();
+  $("#planning-tools").hidden = true;
+  clearIssueCreateNotice();
+  setNotice($("#planning-status"), "");
+  for (const option of $("#project").options) {
+    if (option.value === project) {
+      option.remove();
+      break;
+    }
+  }
+  // Leave the request scope intact for retries, not selected in the picker.
+  $("#project").selectedIndex = -1;
+  $("#sprint").replaceChildren(h("option", { value: "" }, "All sprints"));
+  $("#attention-sprint").replaceChildren(h("option", { value: "" }, "All sprints"));
+  $("#metrics").replaceChildren();
+  $("#board-summary-toggle").hidden = true;
+  $("#board-status-jump").hidden = true;
+  $("#project-link-recovery").hidden = true;
+  view = "board";
+  attentionFilters = attentionFiltersFrom();
+  clearFilters({ writeUrl: false });
+  syncManagementAccess();
+  renderProjectLoading();
+  $("#breadcrumb").textContent = "Project unavailable";
+  $("#updated").textContent = "Project unavailable";
+  $("#content").replaceChildren(empty("The project is unavailable", "Checking for available work…"));
+  updateUrl();
+}
 async function refresh(initial = null) {
   if ((!token && !adminSession?.ready && !humanViewer) || refreshing) return;
   refreshing = true;
@@ -809,6 +865,7 @@ async function refresh(initial = null) {
         // missing. The unscoped endpoint renders only authorized projects.
         if (error.status !== 404 || !requestedProject || adminSession) throw error;
         if (authVersion !== requestedAuth || selectedProject !== requestedProject) return;
+        discardUnavailableProject(requestedProject);
         data = await api("/api/overview");
         linkedProjectUnavailable = true;
       }
@@ -818,17 +875,6 @@ async function refresh(initial = null) {
     selectProjectWithSprintDraft(data.project || "");
     const recovery = $("#project-link-recovery");
     if (linkedProjectUnavailable) {
-      pendingDetail = null;
-      if ($("#issue-dialog").open) $("#issue-dialog").close();
-      detailKey = detail = null;
-      detailVersion++;
-      activityExtra = [];
-      activityCursor = null;
-      activityLoaded = false;
-      view = "board";
-      attentionFilters = attentionFiltersFrom();
-      clearFilters({ writeUrl: false });
-      signature = "";
       recovery.dataset.project = selectedProject;
       recovery.hidden = false;
     } else if (recovery.dataset.project !== selectedProject) {
@@ -2954,6 +3000,19 @@ function focusedDetailEditor() {
   const editor = active.closest("form, .management-panel > summary");
   return Boolean(editor && editor.dataset.saving !== "readback" && !editor.hasAttribute("data-accepted-revision"));
 }
+function discardUnavailableDetail() {
+  detailVersion++;
+  detailKey = detailSubmission = detail = null;
+  detailSignature = issueActionNotice = "";
+  detailHistoryEntry = null;
+  detailReload = null;
+  focusSubmission = false;
+  $("#detail-content").replaceChildren();
+  $("#detail-key").textContent = "";
+  $("#detail-stale").hidden = true;
+  const dialog = $("#issue-dialog");
+  if (dialog.open) dialog.close();
+}
 async function refreshDetail({ discardEdits = false } = {}) {
   const requested = detailKey;
   const version = detailVersion;
@@ -2962,7 +3021,8 @@ async function refreshDetail({ discardEdits = false } = {}) {
   const reload = discardEdits ? { version, focus: document.activeElement } : null;
   if (reload) detailReload = reload;
   const read = ++detailRead;
-  const current = () => read === detailRead && version === detailVersion && requested === detailKey;
+  const sameIssueView = () => version === detailVersion && requested === detailKey;
+  const current = () => read === detailRead && sameIssueView();
   try {
     const data = await api(`/api/issues/${encodeURIComponent(requested)}`);
     if (!current()) return;
@@ -3012,6 +3072,13 @@ async function refreshDetail({ discardEdits = false } = {}) {
     detail = data;
     renderDetail({ reloadFocus, previousSubmission, preserveReading: Boolean(reload) });
   } catch (error) {
+    // A newer request doesn't cancel a denial for the same open issue.
+    if (error.status === 404 && sameIssueView() && detail) {
+      discardUnavailableDetail();
+      updateUrl();
+      handleError(new Error("This issue is unavailable."));
+      return;
+    }
     if (!current()) return;
     if (error.unauthorized) authPrompt(error.message);
     else if (!detail)
