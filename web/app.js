@@ -54,7 +54,13 @@ function symbol(drawing) {
   svg.append(path);
   return svg;
 }
-const params = new URLSearchParams(location.search);
+function boardLocationParams() {
+  return location.search ? new URLSearchParams(location.search) : boardBookmark.fromHash(location.hash);
+}
+function syncLocalAccountLink(route) {
+  $("#local-account-option a").href = `/human${boardBookmark.fragment(route)}`;
+}
+const params = boardLocationParams();
 const attentionReasons = [
   ["review", "Awaiting review"],
   ["review-mine", "I can review"],
@@ -87,7 +93,7 @@ let managerSession = "";
 const managerLogin = Boolean(document.querySelector('meta[name="workboard-manager-login"]'));
 let token = sessionStorage.getItem("workboard-key") || "";
 let adminSession = null;
-let humanViewer = null;
+let humanBoardSession = null;
 let authVersion = 0;
 let selectedProject = params.get("project") || "";
 let projectDisplayVersion = 0;
@@ -266,6 +272,9 @@ function issueLink(key, title, props = {}) {
 }
 function workspaceUrl(key, submission, project = selectedProject, sprint = selectedSprint) {
   const url = new URL(location.href);
+  // After board readback, replace the temporary handoff hash with the usual
+  // board bookmark. Leave unrelated fragments (e.g. Skip to workspace) alone.
+  if (!url.search && boardBookmark.fromHash(url.hash).size) url.hash = "";
   url.search = "";
   if (project) url.searchParams.set("project", project);
   if (sprint) url.searchParams.set("sprint", sprint);
@@ -292,7 +301,7 @@ function connection(ok, text) {
   $("#connection").textContent = text;
   $("#connection-dot").classList.toggle("offline", !ok);
 }
-async function api(path, key = token, admin = adminSession, binding = humanViewer?.binding) {
+async function api(path, key = token, admin = adminSession, binding = humanBoardSession?.binding) {
   const timeout = AbortSignal.timeout(15000);
   const route = admin ? `/api/admin${path.slice("/api".length)}` : path;
   const credential = admin ? admin.key : key;
@@ -311,7 +320,7 @@ async function api(path, key = token, admin = adminSession, binding = humanViewe
           : "Your local account session is no longer valid.",
     );
     error.unauthorized = true;
-    if (!credential && binding && humanViewer?.binding === binding) authPrompt(error.message);
+    if (!credential && binding && humanBoardSession?.binding === binding) authPrompt(error.message);
     throw error;
   }
   if (!response.ok) {
@@ -327,10 +336,17 @@ async function api(path, key = token, admin = adminSession, binding = humanViewe
   return response.json();
 }
 function canCreateIssue() {
-  return Boolean(writerAgent && token && !adminSession && selectedProject && snapshot?.project === selectedProject);
+  return Boolean(canManageProjects() && selectedProject && snapshot?.project === selectedProject);
+}
+function boardOperator() {
+  return !token && !adminSession && humanBoardSession?.role === "board_operator" ? humanBoardSession : null;
 }
 function canManageProjects() {
-  return Boolean(token && writerAgent && !adminSession);
+  return Boolean(boardOperator() || (token && writerAgent && !adminSession));
+}
+function matchesWorker(issue) {
+  const name = boardOperator()?.username ?? writerAgent?.id;
+  return Boolean(name && [issue.submission?.actor, issue.assignee].includes(name));
 }
 function syncManagementAccess() {
   const canManage = canManageProjects();
@@ -338,10 +354,44 @@ function syncManagementAccess() {
   $("#create-issue").hidden = !canCreateIssue() || snapshot.issues.length === 0;
   $("#create-sprint-form").hidden = !projectReady;
   $("#planning-forms").hidden = !canManage;
+  syncPrivatePlanning(projectReady);
   $("#read-only-hint").hidden = canManage || !token || Boolean(adminSession);
   $("#access-mode").textContent = canManage ? "CAN EDIT" : "READ ONLY";
-  if (!adminSession) $("#observer-mode").textContent = canManage ? `Signed in as ${writerAgent.id}`
-    : humanViewer ? `Signed in as ${humanViewer.username}` : "Observer mode";
+  if (!adminSession) $("#observer-mode").textContent = boardOperator()
+    ? `Signed in as ${boardOperator().username} · Board Operator`
+    : writerAgent && token ? `Signed in as ${writerAgent.id}`
+    : humanBoardSession ? `Signed in as ${humanBoardSession.username}` : "Observer mode";
+}
+function currentPrivateProject() {
+  if (!boardOperator() || !hasSelectedSnapshot() || !Array.isArray(snapshot.project_members)) return null;
+  return snapshot.projects.find((project) => project.key === selectedProject && project.visibility === "private") || null;
+}
+function syncPrivatePlanning(projectReady) {
+  const create = $("#create-private-project-form");
+  const members = $("#private-project-members-form");
+  const project = projectReady ? currentPrivateProject() : null;
+  create.hidden = !(boardOperator() && snapshot?.private_creation_enabled);
+  members.hidden = !project;
+  if (!create.hidden && !create.hasAttribute("data-saving")) {
+    replaceOptions(create.elements.namedItem("owner"), snapshot.agents.filter((agent) => agent.active)
+      .map((agent) => [agent.id, `${agent.name} (@${agent.id})`]), "Choose an active agent");
+  }
+  const scope = project?.key || "";
+  if (members.dataset.project !== scope && !members.hasAttribute("data-saving")) {
+    members.dataset.project = scope;
+    members.reset();
+    setManagementStatus(members, "");
+  }
+  if (!project) return;
+  const membership = snapshot.project_members;
+  $("#private-project-owner").textContent = `Owner: ${project.owner} (cannot be removed)`;
+  $("#private-project-members").textContent = membership.length ? `Members: ${membership.join(", ")}` : "No additional members";
+  if (!members.hasAttribute("data-saving")) {
+    replaceOptions(members.elements.namedItem("agent"), snapshot.agents
+      .filter((agent) => agent.id !== project.owner && (agent.active || membership.includes(agent.id)))
+      .map((agent) => [agent.id, `${agent.name} (@${agent.id})${membership.includes(agent.id) ? " · member" : ""}`]),
+    "Choose an agent");
+  }
 }
 async function discoverWriter(version = authVersion) {
   const credential = token;
@@ -376,17 +426,17 @@ function newOperation() {
   const nonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
   return { key: `workboard-${nonce}`, firstSent: Date.now(), busy: false, accepted: false };
 }
-async function postCommand(command, credential, key) {
-  const response = await fetch("/api/commands", {
+async function postCommand(command, credential, key, operator) {
+  const response = await fetch(operator ? "/api/human/commands" : "/api/commands", {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${credential}`,
+      ...(operator ? { "X-Workboard-Session-Binding": operator.binding } : { Authorization: `Bearer ${credential}` }),
       "Content-Type": "application/json",
       "Idempotency-Key": key,
     },
     body: JSON.stringify(command),
     cache: "no-store",
-    credentials: "omit",
+    credentials: operator ? "same-origin" : "omit",
     redirect: "error",
     signal: AbortSignal.timeout(15000),
   });
@@ -422,7 +472,7 @@ function setNotice(status, message, kind = "") {
   else delete status.dataset.success;
 }
 async function submitManagementCommand(form, command, successMessage, targetIssue = detailKey, onSuccess) {
-  if (!writerAgent || !token || adminSession || form.hasAttribute("data-saving")) return;
+  if (!canManageProjects() || form.hasAttribute("data-saving")) return;
   // Match the server's UTF-8 byte limit on the value actually being sent.
   const boundedText = command.op === "comment_add" ? ["Comment", command.body] :
     ["issue_create", "issue_update"].includes(command.op) ? ["Title", command.title] : null;
@@ -438,11 +488,12 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   const project = selectedProject;
   const projectVersion = projectDisplayVersion;
   const credential = token;
+  const operator = boardOperator();
   const target = targetIssue;
   const sameScope = () => version === authVersion && projectVersion === projectDisplayVersion;
-  const current = () => sameScope() && credential === token && project === selectedProject &&
+  const current = () => sameScope() && credential === token && operator === boardOperator() && project === selectedProject &&
     (!target || (target === detailKey && issueVersion === detailVersion));
-  const identity = JSON.stringify([writerAgent.id, target || null, command]);
+  const identity = JSON.stringify([operator ? `human:${operator.username}` : writerAgent.id, target || null, command]);
   const operation = operations.get(identity) || newOperation();
   if (operation.busy || operation.accepted) {
     setManagementStatus(form, operation.busy ? "This command is already being submitted." :
@@ -471,7 +522,7 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
   setManagementStatus(form, "Submitting once…");
   if (target) $("#reload-issue").disabled = true;
   try {
-    const result = await postCommand(command, credential, operation.key);
+    const result = await postCommand(command, credential, operation.key, operator);
     accepted = true;
     // Sprint transitions only move forward. A stale snapshot can remount the
     // previous action before readback; never send that transition a second time.
@@ -526,6 +577,9 @@ async function submitManagementCommand(form, command, successMessage, targetIssu
         }
       }
     }
+    if (form.id === "private-project-members-form" || form.id === "create-private-project-form") {
+      syncPrivatePlanning(hasSelectedSnapshot());
+    }
     $("#reload-issue").disabled = Boolean($("#detail-content form[data-saving]"));
   }
 }
@@ -549,7 +603,7 @@ function authPrompt(message = "") {
   $("#project-link-recovery").hidden = true;
   setNotice($("#planning-status"), "");
   clearIssueCreateNotice();
-  for (const id of ["create-issue-form", "create-project-form", "create-sprint-form"]) {
+  for (const id of ["create-issue-form", "create-project-form", "create-sprint-form", "create-private-project-form", "private-project-members-form"]) {
     const form = $("#" + id);
     form.reset();
     setManagementStatus(form, "");
@@ -565,7 +619,7 @@ function authPrompt(message = "") {
   stopStream();
   token = "";
   managerSession = "";
-  humanViewer = null;
+  humanBoardSession = null;
   sessionStorage.removeItem("workboard-human-binding");
   syncManagementAccess();
   sessionStorage.removeItem("workboard-key");
@@ -613,6 +667,7 @@ function authPrompt(message = "") {
   connection(false, "Not connected");
   $("#auth-error").textContent = message;
   $("#auth-error").hidden = !message;
+  syncLocalAccountLink(boardLocationParams());
   if (!$("#auth-dialog").open) $("#auth-dialog").showModal();
 }
 
@@ -845,7 +900,7 @@ function discardUnavailableProject(project) {
   updateUrl();
 }
 async function refresh(initial = null) {
-  if ((!token && !adminSession?.ready && !humanViewer) || refreshing) return;
+  if ((!token && !adminSession?.ready && !humanBoardSession) || refreshing) return;
   refreshing = true;
   lastRefresh = Date.now();
   // Keep the control focusable while a background refresh is in flight.
@@ -1001,23 +1056,23 @@ function issueHandoff(issue, blocked, now) {
   const worker = issue.state !== "in_progress" || expired || inactive ? "None"
     : issue.lease ? assignee
     : issue.assignee ? `${assignee} (no lease)` : "Unassigned";
-  const canManage = Boolean(writerAgent && token && !adminSession);
+  const canManage = canManageProjects();
   const handoff = (category, reason, actor, action = "Open issue", hint = "") =>
     ({ owner, worker, category, reason, actor, action, hint });
 
   if (inactive && isOpenIssue(issue))
     return handoff("inactive", "Inactive assignee", "Active board agent", canManage ? "Inspect assignment" : "Open issue", inactiveAssignmentHint);
-  if (expired) return handoff("expired", "Expired claim", "Eligible agent", canManage ? "Inspect assignment" : "Open issue");
+  if (expired) return handoff("expired", "Expired claim", "Eligible agent", canManage && !boardOperator() ? "Inspect assignment" : "Open issue");
   if (blocked || issue.state === "blocked")
     return handoff("blocked", blocked ? "Unresolved dependency" : "Blocked status", issue.assignee ? assignee : "Unassigned");
   if (issue.state === "in_review" && issue.submission) {
     const review = issue.review?.submission_id === issue.submission.id ? issue.review : null;
     if (review?.approved) return handoff("closure", "Approved · awaiting closure", "Active board agent", canManage ? "Inspect closure" : "Open submission");
     if (review) return handoff("changes", "Changes requested", assignee,
-      canManage && writerAgent.id === issue.assignee ? "Inspect requested changes" : "Open submission");
+      writerAgent && writerAgent.id === issue.assignee ? "Inspect requested changes" : "Open submission");
     if (issue.review) return handoff("evidence", "Review record needs verification", "Unknown", "Open submission",
       "The recorded decision references a different submission.");
-    const workerCanSee = canManage && [issue.assignee, issue.submission.actor].includes(writerAgent.id);
+    const workerCanSee = canManage && matchesWorker(issue);
     const canReview = canManage && !workerCanSee;
     return handoff(canReview ? "review-mine" : "review-other",
       workerCanSee ? "Review awaits another agent" : "Awaiting independent review", "Independent reviewer (unassigned)",
@@ -1025,7 +1080,7 @@ function issueHandoff(issue, blocked, now) {
   }
   if (issue.state === "in_review" || (issue.state === "in_progress" && !issue.lease))
     return handoff("evidence", "Evidence not submitted", assignee,
-      canManage && writerAgent.id === issue.assignee && issue.state === "in_progress" ? "Inspect evidence form" : "Open issue");
+      writerAgent && writerAgent.id === issue.assignee && issue.state === "in_progress" ? "Inspect evidence form" : "Open issue");
   return handoff(null, null, isOpenIssue(issue) ? assignee : "None");
 }
 function handoffFields(handoff, props) {
@@ -1530,6 +1585,9 @@ const actionNames = {
   link_added: "linked issues",
   link_removed: "removed a link",
   project_created: "created a project",
+  private_project_created: "created a private project",
+  project_member_granted: "granted private project access",
+  project_member_revoked: "revoked private project access",
   agent_registered: "registered an agent",
   agent_active_changed: "changed agent availability",
   sprint_created: "created a sprint",
@@ -1775,7 +1833,7 @@ function renderPlanning() {
     const next = sprint.state === "planned" ? "active" : sprint.state === "active" ? "completed" : null;
     const reason = next === "completed" && open ? "Finish or move open issues before completing." :
       next === "active" && active ? "Complete the active sprint first." : "";
-    const form = writerAgent && next ? h("form", {
+    const form = canManageProjects() && next ? h("form", {
       className: "management-form",
       "data-sprint-transition": sprint.name,
       onSubmit: (event) => {
@@ -2099,7 +2157,7 @@ function commentHistory() {
 }
 function commentsContent() {
   return h("div", {}, commentHistory(),
-    writerAgent && token && !adminSession
+    canManageProjects()
       ? h(
           "form",
           {
@@ -2438,11 +2496,22 @@ function issueEditForm(issue) {
     ),
   );
 }
+function assignmentAgents(project, current = null) {
+  const agents = snapshot?.agents || [];
+  if (!boardOperator() || !project.startsWith("private-")) return agents;
+  const scoped = currentPrivateProject();
+  if (scoped?.key !== project) return [];
+  return agents.filter((agent) => agent.id === scoped.owner || agent.id === current || snapshot.project_members.includes(agent.id));
+}
 function issueAssignmentForm(issue) {
+  if (boardOperator() && issue.project.startsWith("private-") && currentPrivateProject()?.key !== issue.project)
+    return h("p", { className: "management-hint" }, "Select this issue's project to edit its assignment.");
+  if (boardOperator() && issue.lease) return h("p", { className: "management-hint" },
+    "Assignment is locked while a worker lease exists. Worker release and expired-claim recovery stay outside this browser session.");
   const inactive = inactiveAssignee(issue);
   const options = [
     h("option", { value: "", selected: !issue.assignee }, "Unassigned"),
-    ...(snapshot?.agents || []).filter((agent) => agent.active || agent.id === issue.assignee).map((agent) =>
+    ...assignmentAgents(issue.project, issue.assignee).filter((agent) => agent.active || agent.id === issue.assignee).map((agent) =>
       h("option", { value: agent.id, selected: agent.id === issue.assignee }, `${agent.name} (@${agent.id})${agent.active ? "" : " · inactive"}`),
     ),
   ];
@@ -2527,9 +2596,9 @@ function issueTransitionForm(issue) {
   );
 }
 function issueReviewForm(issue) {
-  if (!writerAgent || !token || adminSession || issue.state !== "in_review" || !issue.submission || issue.review) return null;
+  if (!canManageProjects() || issue.state !== "in_review" || !issue.submission || issue.review) return null;
   if (detailSubmission && detailSubmission !== issue.submission.id) return null;
-  if ([issue.submission.actor, issue.assignee].includes(writerAgent.id)) {
+  if (matchesWorker(issue)) {
     return h("p", { className: "management-readonly" }, "This submission needs a reviewer other than its worker.");
   }
   return h(
@@ -2569,7 +2638,7 @@ function issueReviewForm(issue) {
   );
 }
 function issueSubmissionForm(issue) {
-  if (issue.state !== "in_progress" || issue.assignee !== writerAgent.id || issue.lease) return null;
+  if (!writerAgent || issue.state !== "in_progress" || issue.assignee !== writerAgent.id || issue.lease) return null;
   const evidenceFields = () => h("div", { className: "management-grid", "data-evidence": "" },
     managementField("Evidence reference", h("input", { name: "reference", required: true })),
     managementField("Evidence summary", h("input", { name: "evidence_summary", required: true })));
@@ -2646,8 +2715,8 @@ function issueRelationships(issue) {
   }));
 }
 function issueManagementContent(issue) {
-  if (!writerAgent || !token || adminSession)
-    return h("p", { className: "management-readonly" }, "Read-only access. Connect with an active agent key to edit, assign, comment on, review, or transition this issue.");
+  if (!canManageProjects())
+    return h("p", { className: "management-readonly" }, "Read-only access. Sign in as a Board Operator or connect with an active agent key to manage this issue.");
   return h(
     "div",
     { className: "issue-management" },
@@ -2729,7 +2798,7 @@ function populateCreateIssueOptions() {
   const assignee = form.elements.namedItem("assignee");
   assignee.replaceChildren(
     h("option", { value: "", selected: true }, "Unassigned"),
-    ...snapshot.agents.filter((agent) => agent.active).map((agent) => h("option", { value: agent.id }, `${agent.name} (@${agent.id})`)),
+    ...assignmentAgents(current.key).filter((agent) => agent.active).map((agent) => h("option", { value: agent.id }, `${agent.name} (@${agent.id})`)),
   );
   syncCreateSprintOptions(true);
 }
@@ -3199,24 +3268,46 @@ $("#auth-dialog").addEventListener("cancel", (event) => event.preventDefault());
 $("#create-issue").addEventListener("click", openCreateIssue);
 $("#create-issue-form").addEventListener("submit", createIssueFormSubmit);
 $("#create-issue-form select[name=sprint]").addEventListener("change", syncCreateSprintValidity);
+function showCreatedProject(form, key) {
+  form.reset();
+  selectProjectWithSprintDraft(key);
+  signature = "";
+  syncManagementAccess();
+  renderProjectLoading();
+  clearFilters();
+  activityExtra = [];
+  activityCursor = null;
+  activityLoaded = false;
+  activityPageRequest = null;
+}
+$("#create-private-project-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (!boardOperator() || !snapshot?.private_creation_enabled || view !== "planning") return;
+  submitManagementCommand(form, { op: "project_create_private_for", name: formValue(form, "name"),
+    description: formValue(form, "description"), owner: formValue(form, "owner") },
+  "Private project created.", null, (project) => showCreatedProject(form, project.key));
+});
+$("#private-project-members-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const scope = currentPrivateProject();
+  if (!scope || form.dataset.project !== scope.key || view !== "planning") return;
+  const agent = formValue(form, "agent");
+  const action = event.submitter?.value;
+  if (!agent || !["grant", "revoke"].includes(action)) return;
+  const grant = action === "grant";
+  if (!confirm(`${grant ? "Grant" : "Revoke"} access for ${agent} ${grant ? "to" : "from"} ${scope.name}?`)) return;
+  submitManagementCommand(form, { op: grant ? "project_member_grant" : "project_member_revoke", project: scope.key, agent },
+    grant ? "Project access granted." : "Project access revoked.", null);
+});
 $("#create-project-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const key = formValue(form, "key");
   submitManagementCommand(form,
     { op: "project_create", key, name: formValue(form, "name"), description: formValue(form, "description") },
-    `Project ${key} created.`, null, () => {
-      form.reset();
-      selectProjectWithSprintDraft(key);
-      signature = "";
-      syncManagementAccess();
-      renderProjectLoading();
-      clearFilters();
-      activityExtra = [];
-      activityCursor = null;
-      activityLoaded = false;
-      activityPageRequest = null;
-    });
+    `Project ${key} created.`, null, () => showCreatedProject(form, key));
 });
 $("#create-sprint-form").addEventListener("submit", (event) => {
   event.preventDefault();
@@ -3261,8 +3352,8 @@ createIssueDialog.addEventListener("close", () => {
 $("#admin-older").addEventListener("click", () => loadAdminActivity(adminSession, true));
 window.addEventListener("pagehide", () => { if (adminSession) authPrompt(); });
 $("#sign-out").addEventListener("click", async (event) => {
-  const version = authVersion;
   if (managerSession) {
+    const version = authVersion;
     try {
       const response = await fetch("/login/manager/logout", {
         method: "POST", cache: "no-store", credentials: "omit", redirect: "error",
@@ -3273,25 +3364,26 @@ $("#sign-out").addEventListener("click", async (event) => {
       if (version === authVersion) authPrompt("This tab signed out, but the managed viewer session could not be revoked. Close the browser until it expires.");
       return;
     }
+    if (version === authVersion) authPrompt();
+    return;
   }
-  if (version !== authVersion) return;
-  if (!humanViewer) return authPrompt();
+  if (!humanBoardSession) return authPrompt();
   const button = event.currentTarget;
   if (button.disabled) return;
-  const viewer = humanViewer;
+  const viewer = humanBoardSession;
   button.disabled = true;
   try {
     const response = await fetch("/api/human/logout", {
       method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(15000),
       headers: { "X-Workboard-Session-Binding": viewer.binding },
     });
-    if (viewer !== humanViewer) return;
+    if (viewer !== humanBoardSession) return;
     if (response.status === 401 || response.status === 403) return authPrompt("Your local account session is no longer valid.");
     if (!response.ok) throw new Error();
     authPrompt();
     location.replace("/human");
   } catch {
-    if (viewer !== humanViewer) return;
+    if (viewer !== humanBoardSession) return;
     $("#error").textContent = "Sign-out could not be confirmed. Try again.";
     $("#error").hidden = false;
   } finally {
@@ -3331,12 +3423,13 @@ function switchProject(project, { sprint = "", fromHistory = false } = {}) {
 }
 $("#project").addEventListener("change", () => switchProject($("#project").value));
 window.addEventListener("popstate", () => {
-  const route = new URLSearchParams(location.search);
+  const route = boardLocationParams();
   const project = route.get("project") || "";
   const sprint = route.get("sprint") || "";
   const nextView = workspaceView(route);
   if (!snapshot) {
     // Keep unauthenticated navigation local until the user signs in again.
+    syncLocalAccountLink(route);
     view = nextView;
     selectedProject = project;
     attentionFilters = nextView === "attention" ? attentionFiltersFrom(route) : attentionFiltersFrom();
@@ -3501,15 +3594,15 @@ setInterval(updateLeases, 1000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
-async function restoreBoardViewer() {
+async function restoreHumanBoardSession() {
   const version = authVersion;
   const binding = sessionStorage.getItem("workboard-human-binding");
   if (!binding) return authPrompt();
   try {
     const { human } = await api("/api/session", "", null, binding);
     if (version !== authVersion) return;
-    if (human?.role === "board_viewer") {
-      humanViewer = { ...human, binding };
+    if (["board_viewer", "board_operator"].includes(human?.role)) {
+      humanBoardSession = { ...human, binding };
       return refresh();
     }
   } catch {
@@ -3546,7 +3639,7 @@ async function connectDashboard() {
   }
   if (version !== authVersion) return;
   if (token) return refresh();
-  if (hasLocalAccounts) return restoreBoardViewer();
+  if (hasLocalAccounts) return restoreHumanBoardSession();
   authPrompt();
 }
 connectDashboard();

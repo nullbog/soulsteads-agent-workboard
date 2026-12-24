@@ -85,8 +85,11 @@ def validate_owner_enrollment(binary, chromium):
                         # A stale tab label from an older installation is not
                         # authority and must not hide a fresh pending setup.
                         page.add_init_script("sessionStorage.setItem('workboard-human-binding','synthetic-stale-browser-label')")
-                        page.goto(origin + "/human")
+                        page.goto(origin + "/?project=QA&issue=QA-1")
+                        page.get_by_role("link", name="Sign in with a local account").click()
                         expect(page.get_by_role("heading", name="Create the first owner account")).to_be_visible()
+                        bookmark = origin + "/human#project=QA&issue=QA-1"
+                        expect(page).to_have_url(bookmark)
                         for proof in (previous, code):
                             page.get_by_label("One-time enrollment code").fill(proof)
                             page.locator("#human-enrollment").get_by_label("Username", exact=True).fill("operator")
@@ -97,9 +100,11 @@ def validate_owner_enrollment(binary, chromium):
                                 expect(page.get_by_role("heading", name="Create the first owner account")).to_be_visible()
                         expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
                         expect(page.get_by_label("One-time enrollment code")).to_be_hidden()
+                        expect(page).to_have_url(bookmark)
                         page.locator("#human-login").get_by_label("Password", exact=True).fill(password)
                         page.get_by_role("button", name="Sign in").click()
                         expect(page.get_by_text("operator · account admin · enabled", exact=True)).to_be_visible()
+                        expect(page).to_have_url(bookmark)
                         page.get_by_role("button", name="Sign out").click()
                         expect(page.get_by_role("heading", name="Sign in")).to_be_visible()
                         page.locator("#human-login").get_by_label("Username", exact=True).fill("operator")

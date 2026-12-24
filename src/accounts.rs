@@ -22,6 +22,7 @@ const DB: &str = "accounts.sqlite3";
 const APP_ID: u32 = 0x5742_4841;
 const VERSION: u32 = 1;
 const PENDING_VERSION: u32 = 2;
+const OPERATOR_VERSION: u32 = 3;
 const ENROLLMENT_TTL: i64 = 30 * 60;
 const MAX_ACCOUNTS: u32 = 256;
 const MAX_SESSIONS: u32 = 8;
@@ -33,6 +34,7 @@ const LANES: u32 = 1;
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     BoardViewer,
+    BoardOperator,
     ActivityReader,
     AccountAdmin,
 }
@@ -40,6 +42,7 @@ impl Role {
     fn name(self) -> &'static str {
         match self {
             Self::BoardViewer => "board_viewer",
+            Self::BoardOperator => "board_operator",
             Self::ActivityReader => "activity_reader",
             Self::AccountAdmin => "account_admin",
         }
@@ -47,6 +50,7 @@ impl Role {
     fn parse(s: &str) -> Result<Self, Error> {
         match s {
             "board_viewer" => Ok(Self::BoardViewer),
+            "board_operator" => Ok(Self::BoardOperator),
             "activity_reader" => Ok(Self::ActivityReader),
             "account_admin" => Ok(Self::AccountAdmin),
             _ => Err(Error::Storage),
@@ -231,7 +235,7 @@ type PendingEnrollment = (Vec<u8>, i64, i64);
 
 fn pending_enrollment(conn: &Connection) -> Result<Option<PendingEnrollment>, Error> {
     let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    if version == VERSION {
+    if version == VERSION || version == OPERATOR_VERSION {
         return Ok(None);
     }
     if version != PENDING_VERSION {
@@ -427,7 +431,8 @@ impl Accounts {
         if &header[..16] != b"SQLite format 3\0"
             || header[18..20] != [1, 1]
             || (header[60..64] != VERSION.to_be_bytes()
-                && header[60..64] != PENDING_VERSION.to_be_bytes())
+                && header[60..64] != PENDING_VERSION.to_be_bytes()
+                && header[60..64] != OPERATOR_VERSION.to_be_bytes())
             || header[68..72] != APP_ID.to_be_bytes()
         {
             return Err(Error::Storage);
@@ -488,26 +493,26 @@ impl Accounts {
     }
 
     pub(crate) fn identify(&self, token: &str) -> Result<Option<Identity>, Error> {
-        let Some(hash) = digest(token) else {
-            return Ok(None);
-        };
-        self.connection()?
-            .query_row(
-                "SELECT a.username,a.role FROM sessions s JOIN accounts a ON a.username=s.username
-            WHERE s.digest=?1 AND s.expires_at>?2 AND a.enabled=1",
-                params![&hash[..], now()?],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )
-            .optional()?
-            .map(|(username, role)| {
-                Ok(Identity {
-                    username,
-                    role: Role::parse(&role)?,
-                })
-            })
-            .transpose()
+        identify(&self.connection()?, token)
     }
 
+    // A separate SQLite database owns account lifecycle. Hold its writer
+    // reservation over the protected board operation so a completed revoke,
+    // replacement login or demotion cannot slip between admission and commit.
+    // This runs only on the blocking pool. No account path acquires the board.
+    pub(crate) fn with_operator<T>(
+        &self,
+        token: &str,
+        operation: impl FnOnce(Identity) -> T,
+    ) -> Result<T, Error> {
+        let mut conn = self.connection()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let identity = identify(&tx, token)?.ok_or(Error::Credentials)?;
+        if identity.role != Role::BoardOperator {
+            return Err(Error::Forbidden);
+        }
+        Ok(operation(identity))
+    }
     pub(crate) fn logout(&self, token: &str) -> Result<bool, Error> {
         let Some(hash) = digest(token) else {
             return Ok(false);
@@ -557,6 +562,12 @@ impl Accounts {
         let mut conn = self.connection()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         check_admin(&tx, operator, admin_password)?;
+        if matches!(
+            change,
+            Change::Create(Role::BoardOperator, _) | Change::Role(Role::BoardOperator)
+        ) {
+            enable_board_operator(&tx)?;
+        }
         if let Change::Create(role, password) = change {
             let count: u32 = tx.query_row("SELECT count(*) FROM accounts", [], |row| row.get(0))?;
             if count >= MAX_ACCOUNTS {
@@ -605,6 +616,53 @@ impl Accounts {
         tx.commit()?;
         Ok(())
     }
+}
+
+// Fence older account runtimes on the first explicit grant. Ordinary stores,
+// pending enrollment, and existing roles/sessions stay unchanged otherwise.
+fn enable_board_operator(tx: &rusqlite::Transaction<'_>) -> Result<(), Error> {
+    match tx.pragma_query_value(None, "user_version", |row| row.get(0))? {
+        OPERATOR_VERSION => return Ok(()),
+        VERSION => (),
+        _ => return Err(Error::Storage),
+    }
+    tx.execute_batch("ALTER TABLE accounts RENAME TO old_accounts;
+        ALTER TABLE sessions RENAME TO old_sessions;
+        DROP INDEX session_account;
+        CREATE TABLE accounts (
+            username TEXT PRIMARY KEY NOT NULL, verifier TEXT NOT NULL,
+            role TEXT NOT NULL CHECK(role IN ('board_viewer','activity_reader','account_admin','board_operator')),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0,1)), generation INTEGER NOT NULL DEFAULT 0
+        ); CREATE TABLE sessions (
+            digest BLOB PRIMARY KEY NOT NULL CHECK(length(digest)=32),
+            username TEXT NOT NULL REFERENCES accounts(username), expires_at INTEGER NOT NULL
+        ); CREATE INDEX session_account ON sessions(username, expires_at);
+        INSERT INTO accounts SELECT username, verifier, role, enabled, generation FROM old_accounts;
+        INSERT INTO sessions SELECT digest, username, expires_at FROM old_sessions;
+        DROP TABLE old_sessions;
+        DROP TABLE old_accounts;")?;
+    tx.pragma_update(None, "user_version", OPERATOR_VERSION)?;
+    Ok(())
+}
+
+fn identify(conn: &Connection, token: &str) -> Result<Option<Identity>, Error> {
+    let Some(hash) = digest(token) else {
+        return Ok(None);
+    };
+    conn.query_row(
+        "SELECT a.username,a.role FROM sessions s JOIN accounts a ON a.username=s.username
+            WHERE s.digest=?1 AND s.expires_at>?2 AND a.enabled=1",
+        params![&hash[..], now()?],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+    )
+    .optional()?
+    .map(|(username, role)| {
+        Ok(Identity {
+            username,
+            role: Role::parse(&role)?,
+        })
+    })
+    .transpose()
 }
 
 fn connect(path: &Path) -> Result<Connection, Error> {

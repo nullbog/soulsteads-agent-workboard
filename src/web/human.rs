@@ -1,8 +1,9 @@
-use super::{Database, admin_activity, asset};
+use super::{Database, Hub, admin_activity, asset, failure, query_replayable};
 use crate::accounts::{self, Accounts, Identity, Role};
+use crate::{Command, Error, store::OperatorSession};
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Request, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, Request, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -226,8 +227,14 @@ pub(super) fn routes() -> Router<Database> {
         .route("/api/human/logout", post(logout))
         .layer(DefaultBodyLimit::max(4096))
         .route_layer(middleware::from_fn(check_write_origin));
+    let commands = Router::new()
+        .route("/api/human/commands", post(command))
+        .route_layer(middleware::from_fn(admit_operator))
+        // Last layer runs first: require the exact write origin before admission.
+        .route_layer(middleware::from_fn(check_write_origin));
     Router::new()
         .merge(writes)
+        .merge(commands)
         .route(
             "/human",
             get(|| async {
@@ -447,6 +454,75 @@ pub(super) fn authorize(
         }
     }
 }
+pub(super) fn authorize_board(
+    human: Human,
+    request: &Request,
+) -> impl Future<Output = Result<(Identity, Option<OperatorSession>), Denied>> + use<> {
+    let token = bound_token(&human, request);
+    async move {
+        let token = token?;
+        let identity = identify(human.clone(), token.clone()).await?;
+        let operator = match identity.role {
+            Role::BoardViewer => None,
+            Role::BoardOperator => Some(OperatorSession::new(human.0.accounts.clone(), token)),
+            _ => return Err(Denied::Forbidden),
+        };
+        Ok((identity, operator))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BoardCommand {
+    Existing(Command),
+    Private(PrivateBoardCommand),
+}
+
+// Named ownership delegation is browser-specific; it is not part of the
+// legacy Command schema and cannot be dispatched with an agent credential.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum PrivateBoardCommand {
+    ProjectCreatePrivateFor {
+        owner: String,
+        name: String,
+        #[serde(default)]
+        description: String,
+    },
+}
+
+async fn command(
+    State(db): State<Database>,
+    Extension(operator): Extension<Arc<OperatorSession>>,
+    Extension(hub): Extension<Arc<Hub>>,
+    headers: HeaderMap,
+    input: Result<Json<BoardCommand>, JsonRejection>,
+) -> Response {
+    let key = match single(&headers, HeaderName::from_static("idempotency-key")) {
+        Ok(key) => key.map(str::to_owned),
+        Err(()) => return failure(Error::Invalid("Expected one ASCII Idempotency-Key".into())),
+    };
+    let Json(command) = match input {
+        Ok(input) => input,
+        Err(rejected) => return error(rejected.status(), "Expected a bounded board command"),
+    };
+    let response = query_replayable(db, true, move |store| match command {
+        BoardCommand::Existing(command) => {
+            store.execute_as_operator(&operator, key.as_deref(), command)
+        }
+        BoardCommand::Private(PrivateBoardCommand::ProjectCreatePrivateFor {
+            owner,
+            name,
+            description,
+        }) => store.create_private_as_operator(&operator, key.as_deref(), owner, name, description),
+    })
+    .await;
+    if response.status().is_success() {
+        hub.notify();
+    }
+    response
+}
+
 async fn identify(human: Human, token: String) -> Result<Identity, Denied> {
     match tokio::task::spawn_blocking(move || human.0.accounts.identify(&token)).await {
         Ok(Ok(Some(identity))) => Ok(identity),
@@ -468,6 +544,35 @@ fn bound_token(human: &Human, request: &Request) -> Result<String, Denied> {
     let token = read_token(human, request)?;
     require_binding(request.headers(), &token)?;
     Ok(token)
+}
+async fn admit_operator(
+    Extension(human): Extension<Option<Human>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let Some(human) = human else {
+        return unavailable();
+    };
+    let token = match bound_token(&human, &request) {
+        Ok(token) => token,
+        Err(denied) => return denied.into_response(),
+    };
+    // Read only the account database before body extraction or the board lock.
+    // The Store still rechecks the live role in its account transaction for
+    // execution and replay; this preflight snapshot does not confer authority.
+    match identify(human.clone(), token.clone()).await {
+        Ok(identity) if identity.role == Role::BoardOperator => {
+            request
+                .extensions_mut()
+                .insert(Arc::new(OperatorSession::new(
+                    human.0.accounts.clone(),
+                    token,
+                )));
+            next.run(request).await
+        }
+        Ok(_) => forbidden(),
+        Err(denied) => denied.into_response(),
+    }
 }
 pub(super) fn has_cookie(headers: &HeaderMap) -> bool {
     browser_token(headers).ok().flatten().is_some()

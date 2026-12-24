@@ -16,6 +16,10 @@ use std::{
 pub enum Error {
     #[error("a valid API key for an active agent is required")]
     Unauthorized,
+    #[error("Human sign-in is required or has expired")]
+    HumanUnauthorized,
+    #[error("Human sign-in is unavailable")]
+    HumanUnavailable,
     #[error("{0}")]
     Forbidden(String),
     #[error("{0}")]
@@ -32,7 +36,7 @@ pub enum Error {
 impl Error {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::Unauthorized => "unauthorized",
+            Self::Unauthorized | Self::HumanUnauthorized => "unauthorized",
             Self::Forbidden(_) => "forbidden",
             Self::Invalid(_) => "invalid",
             Self::NotFound(_) => "not_found",
@@ -180,6 +184,34 @@ fn private_event(
     )?;
     Ok(())
 }
+fn create_private_project(
+    tx: &Connection,
+    owner: &str,
+    name: String,
+    description: String,
+) -> Result<Project> {
+    nonempty(&name, "name")?;
+    let project = Project {
+        key: format!("private-{}", uuid::Uuid::new_v4().simple()),
+        name,
+        description,
+    };
+    tx.execute(
+        "INSERT INTO projects(id,doc) VALUES(?1,?2)",
+        params![project.key, encode(&project)?],
+    )?;
+    tx.execute(
+        "INSERT INTO private_projects(project,owner) VALUES(?1,?2)",
+        params![project.key, owner],
+    )?;
+    crate::schema::enable_private_projects(tx)?;
+    Ok(project)
+}
+
+fn private_project_value(p: Project, owner: &str) -> Value {
+    json!({"key":p.key,"name":p.name,"description":p.description,"owner":owner,"visibility":"private"})
+}
+
 fn save(tx: &Connection, actor: &str, issue: &mut Issue, action: &str) -> Result<Value> {
     issue.revision += 1;
     issue.updated_at = now();
@@ -383,10 +415,73 @@ fn is_private_member(db: &Connection, project: &str, actor: &str) -> Result<bool
     )?)
 }
 
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    Observer,
+    Agent(&'a str),
+    Operator,
+}
+impl<'a> Scope<'a> {
+    fn agent(self) -> Option<&'a str> {
+        match self {
+            Self::Agent(agent) => Some(agent),
+            _ => None,
+        }
+    }
+}
+impl<'a> From<Option<&'a str>> for Scope<'a> {
+    fn from(agent: Option<&'a str>) -> Self {
+        agent.map_or(Self::Observer, Self::Agent)
+    }
+}
+
+pub(crate) enum BoardRead<'a> {
+    Key(Option<&'a str>),
+    Operator,
+}
+impl BoardRead<'_> {
+    fn agent(&self, tx: &Connection) -> Result<Option<String>> {
+        match self {
+            Self::Key(token) => Store::authenticated_actor(tx, *token),
+            Self::Operator => Ok(None),
+        }
+    }
+    fn scope<'a>(&self, agent: &'a Option<String>) -> Scope<'a> {
+        match self {
+            Self::Key(_) => agent.as_deref().into(),
+            Self::Operator => Scope::Operator,
+        }
+    }
+}
+
+pub(crate) struct OperatorSession {
+    accounts: crate::accounts::Accounts,
+    token: String,
+}
+impl OperatorSession {
+    pub(crate) fn new(accounts: crate::accounts::Accounts, token: String) -> Self {
+        Self { accounts, token }
+    }
+    pub(crate) fn protect<T>(
+        &self,
+        f: impl FnOnce(crate::accounts::Identity) -> Result<T>,
+    ) -> Result<T> {
+        self.accounts
+            .with_operator(&self.token, f)
+            .map_err(|error| match error {
+                crate::accounts::Error::Credentials => Error::HumanUnauthorized,
+                crate::accounts::Error::Forbidden => {
+                    Error::Forbidden("Board Operator role is required".into())
+                }
+                _ => Error::HumanUnavailable,
+            })?
+    }
+}
+
 // `actor` is present only for an agent authenticated inside the transaction.
 // Use the caller-supplied identifier in a miss: resolving an issue/sprint must
 // not disclose the owning project to an unauthorized caller.
-fn scope(db: &Connection, actor: Option<&str>, project: &str, target: &str) -> Result<bool> {
+fn scope(db: &Connection, access: Scope<'_>, project: &str, target: &str) -> Result<bool> {
     if private_owner(db, project)?.is_none() {
         // A missing reserved key must behave like an inaccessible existing one.
         return if project.starts_with("private-") {
@@ -395,32 +490,31 @@ fn scope(db: &Connection, actor: Option<&str>, project: &str, target: &str) -> R
             Ok(false)
         };
     }
-    if let Some(actor) = actor
-        && is_private_member(db, project, actor)?
-    {
-        return Ok(true);
+    match access {
+        Scope::Operator => Ok(true),
+        Scope::Agent(agent) if is_private_member(db, project, agent)? => Ok(true),
+        _ => Err(Error::NotFound(target.into())),
     }
-    Err(Error::NotFound(target.into()))
 }
 
-fn project_access(db: &Connection, actor: Option<&str>, project: &str) -> Result<bool> {
+fn project_access(db: &Connection, access: Scope<'_>, project: &str) -> Result<bool> {
     let _: Project = get(db, "projects", project)?;
-    scope(db, actor, project, project)
+    scope(db, access, project, project)
 }
 
-fn issue_scope(db: &Connection, actor: Option<&str>, key: &str) -> Result<Option<String>> {
+fn issue_scope(db: &Connection, access: Scope<'_>, key: &str) -> Result<Option<String>> {
     let project: String = db
         .query_row("SELECT project FROM issues WHERE id=?1", [key], |r| {
             r.get(0)
         })
         .optional()?
         .ok_or_else(|| Error::NotFound(key.into()))?;
-    Ok(scope(db, actor, &project, key)?.then_some(project))
+    Ok(scope(db, access, &project, key)?.then_some(project))
 }
 
-fn sprint_scope(db: &Connection, actor: Option<&str>, id: &str) -> Result<Option<String>> {
+fn sprint_scope(db: &Connection, access: Scope<'_>, id: &str) -> Result<Option<String>> {
     let sprint: Sprint = get(db, "sprints", id)?;
-    Ok(scope(db, actor, &sprint.project, id)?.then_some(sprint.project))
+    Ok(scope(db, access, &sprint.project, id)?.then_some(sprint.project))
 }
 
 fn allow_same_boundary(first: Option<&str>, second: Option<&str>) -> Result<()> {
@@ -443,11 +537,7 @@ fn check_assignee(db: &Connection, project: Option<&str>, agent: Option<&str>) -
 
 // Exhaustive admission before the implementation, including replay lookup. A
 // new command with an authority target must explicitly classify every reference.
-fn admit_command(
-    tx: &Connection,
-    actor: Option<&str>,
-    command: &Command,
-) -> Result<Option<String>> {
+fn admit_command(tx: &Connection, access: Scope<'_>, command: &Command) -> Result<Option<String>> {
     use Command::*;
     match command {
         IssueGet { key }
@@ -459,9 +549,9 @@ fn admit_command(
         | CommentAdd { key, .. }
         | CommentList { key, .. }
         | EpicProgress { key }
-        | Events { key: Some(key), .. } => issue_scope(tx, actor, key),
+        | Events { key: Some(key), .. } => issue_scope(tx, access, key),
         IssueAssign { key, assignee, .. } => {
-            let project = issue_scope(tx, actor, key)?;
+            let project = issue_scope(tx, access, key)?;
             check_assignee(tx, project.as_deref(), assignee.as_deref())?;
             Ok(project)
         }
@@ -472,11 +562,11 @@ fn admit_command(
             assignee,
             ..
         } => {
-            let project = project_access(tx, actor, project)?.then_some(project.clone());
+            let project = project_access(tx, access, project)?.then_some(project.clone());
             check_assignee(tx, project.as_deref(), assignee.as_deref())?;
             check_issue_refs(
                 tx,
-                actor,
+                access,
                 project.as_deref(),
                 parent.as_deref(),
                 sprint.as_deref(),
@@ -489,10 +579,10 @@ fn admit_command(
             sprint,
             ..
         } => {
-            let project = issue_scope(tx, actor, key)?;
+            let project = issue_scope(tx, access, key)?;
             check_issue_refs(
                 tx,
-                actor,
+                access,
                 project.as_deref(),
                 parent.as_deref(),
                 sprint.as_deref(),
@@ -500,10 +590,10 @@ fn admit_command(
             Ok(project)
         }
         IssueClaim { project, key, .. } => {
-            let private = project_access(tx, actor, project)?.then_some(project.clone());
+            let private = project_access(tx, access, project)?.then_some(project.clone());
             if let Some(key) = key {
                 // A missing (or otherwise ineligible) key keeps legacy's empty claim result.
-                match issue_scope(tx, actor, key) {
+                match issue_scope(tx, access, key) {
                     Ok(candidate) => allow_same_boundary(private.as_deref(), candidate.as_deref())?,
                     Err(Error::NotFound(_)) => {}
                     Err(error) => return Err(error),
@@ -512,28 +602,32 @@ fn admit_command(
             Ok(private)
         }
         LinkAdd { source, target, .. } | LinkRemove { source, target, .. } => {
-            let from = issue_scope(tx, actor, source)?;
-            let to = issue_scope(tx, actor, target)?;
+            let from = issue_scope(tx, access, source)?;
+            let to = issue_scope(tx, access, target)?;
             allow_same_boundary(from.as_deref(), to.as_deref())?;
             Ok(from)
         }
         SprintCreate { project, .. } | SprintList { project } => {
-            Ok(project_access(tx, actor, project)?.then_some(project.clone()))
+            Ok(project_access(tx, access, project)?.then_some(project.clone()))
         }
         // The optional sprint is a filter intersected with the authorized project,
         // not an independent lookup. Missing and out-of-scope sprints both match zero.
-        Board { project, .. } => Ok(project_access(tx, actor, project)?.then_some(project.clone())),
-        SprintTransition { id, .. } => sprint_scope(tx, actor, id),
+        Board { project, .. } => {
+            Ok(project_access(tx, access, project)?.then_some(project.clone()))
+        }
+        SprintTransition { id, .. } => sprint_scope(tx, access, id),
         WebhookCreate {
             project: Some(project),
             ..
         } => {
-            project_access(tx, None, project)?;
+            project_access(tx, Scope::Observer, project)?;
             Ok(None)
         }
         ProjectMemberGrant { project, .. } | ProjectMemberRevoke { project, .. } => {
             let owner = private_owner(tx, project)?;
-            if actor.is_some() && actor == owner.as_deref() {
+            if owner.is_some()
+                && (matches!(access, Scope::Operator) || access.agent() == owner.as_deref())
+            {
                 Ok(Some(project.clone()))
             } else {
                 Err(Error::NotFound(project.clone()))
@@ -564,30 +658,31 @@ fn admit_command(
 
 fn check_issue_refs(
     tx: &Connection,
-    actor: Option<&str>,
+    access: Scope<'_>,
     project: Option<&str>,
     parent: Option<&str>,
     sprint: Option<&str>,
 ) -> Result<()> {
     if let Some(parent) = parent {
-        allow_same_boundary(project, issue_scope(tx, actor, parent)?.as_deref())?;
+        allow_same_boundary(project, issue_scope(tx, access, parent)?.as_deref())?;
     }
     if let Some(sprint) = sprint {
-        allow_same_boundary(project, sprint_scope(tx, actor, sprint)?.as_deref())?;
+        allow_same_boundary(project, sprint_scope(tx, access, sprint)?.as_deref())?;
     }
     Ok(())
 }
 
-fn visible_projects(db: &Connection, actor: Option<&str>) -> Result<Vec<Value>> {
+fn visible_projects(db: &Connection, access: Scope<'_>) -> Result<Vec<Value>> {
     let mut stmt = db.prepare_cached(
         "SELECT p.doc, r.owner FROM projects p LEFT JOIN private_projects r ON p.id=r.project
-         WHERE (r.project IS NULL AND p.id NOT GLOB 'private-*') OR r.owner=?1 OR EXISTS
+         WHERE (?2 AND r.project IS NOT NULL) OR (r.project IS NULL AND p.id NOT GLOB 'private-*') OR r.owner=?1 OR EXISTS
               (SELECT 1 FROM project_members m WHERE m.project=p.id AND m.agent=?1)
          ORDER BY p.rowid",
     )?;
-    let rows = stmt.query_map([actor], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-    })?;
+    let rows = stmt.query_map(
+        params![access.agent(), matches!(access, Scope::Operator)],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+    )?;
     rows.map(|r| {
         let (doc, owner) = r?;
         let project: Project = serde_json::from_str(&doc)?;
@@ -659,21 +754,21 @@ impl Store {
     /// Consistent, read-only snapshot for the observer dashboard. Does not recover
     /// leases or emit events; merely viewing work must not change agent state.
     pub fn observation(&mut self, project: Option<&str>) -> Result<Value> {
-        self.observation_as(None, project)
+        self.observation_as(BoardRead::Key(None), project)
     }
 
     pub(crate) fn observation_as(
         &mut self,
-        token: Option<&str>,
+        reader: BoardRead<'_>,
         project: Option<&str>,
     ) -> Result<Value> {
         let tx = self.conn.transaction()?;
-        let agent = Self::authenticated_actor(&tx, token)?;
-        let actor = agent.as_deref();
-        let projects = visible_projects(&tx, actor)?;
+        let agent = reader.agent(&tx)?;
+        let access = reader.scope(&agent);
+        let projects = visible_projects(&tx, access)?;
         let selected = project.or_else(|| projects.first().and_then(|p| p["key"].as_str()));
         let private = if let Some(project) = selected {
-            project_access(&tx, actor, project)?.then_some(project)
+            project_access(&tx, access, project)?.then_some(project)
         } else {
             None
         };
@@ -708,24 +803,42 @@ impl Store {
         };
         let activity = observation_events(&tx, selected, None, None, private)?;
         let mut value = json!({"projects":projects,"project":selected,"agents":all::<Agent>(&tx,"agents")?,"issues":issues,"blocked_issues":blocked_issues,"sprints":sprints,"activity":activity,"server_time":now()});
+        if matches!(access, Scope::Operator) {
+            value["private_creation_enabled"] = json!(self.private_creation);
+            if let Some(project) = private {
+                let mut stmt = tx.prepare_cached(
+                    "SELECT agent FROM project_members WHERE project=?1 ORDER BY agent",
+                )?;
+                let members = stmt
+                    .query_map([project], |row| row.get::<_, String>(0))?
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                value["project_members"] = json!(members);
+            }
+        }
         redact_leases(&mut value);
         tx.commit()?;
         Ok(value)
     }
     pub fn observation_issue(&mut self, key: &str) -> Result<Value> {
-        self.observation_issue_as(None, key)
+        self.observation_issue_as(BoardRead::Key(None), key)
     }
 
-    pub(crate) fn observation_issue_as(&mut self, token: Option<&str>, key: &str) -> Result<Value> {
+    pub(crate) fn observation_issue_as(
+        &mut self,
+        reader: BoardRead<'_>,
+        key: &str,
+    ) -> Result<Value> {
         let tx = self.conn.transaction()?;
-        let agent = Self::authenticated_actor(&tx, token)?;
-        let private = issue_scope(&tx, agent.as_deref(), key)?;
+        let agent = reader.agent(&tx)?;
+        let access = reader.scope(&agent);
+        let private = issue_scope(&tx, access, key)?;
         let mut context = execute(
             &tx,
             "observer",
             agent.as_deref(),
             private.as_deref(),
             Command::IssueGet { key: key.into() },
+            None,
         )?;
         context["comments"] = observation_comments(&tx, key, None, private.is_some())?;
         context["activity"] = observation_events(&tx, None, Some(key), None, private.as_deref())?;
@@ -765,26 +878,26 @@ impl Store {
         key: Option<&str>,
         before: Option<i64>,
     ) -> Result<Value> {
-        self.observation_activity_as(None, project, key, before)
+        self.observation_activity_as(BoardRead::Key(None), project, key, before)
     }
 
     pub(crate) fn observation_activity_as(
         &mut self,
-        token: Option<&str>,
+        reader: BoardRead<'_>,
         project: Option<&str>,
         key: Option<&str>,
         before: Option<i64>,
     ) -> Result<Value> {
         let tx = self.conn.transaction()?;
-        let agent = Self::authenticated_actor(&tx, token)?;
-        let actor = agent.as_deref();
+        let agent = reader.agent(&tx)?;
+        let access = reader.scope(&agent);
         let mut private = if let Some(p) = project {
-            project_access(&tx, actor, p)?.then_some(p.to_owned())
+            project_access(&tx, access, p)?.then_some(p.to_owned())
         } else {
             None
         };
         if let Some(k) = key {
-            let issue_private = issue_scope(&tx, actor, k)?;
+            let issue_private = issue_scope(&tx, access, k)?;
             if project.is_some() {
                 allow_same_boundary(private.as_deref(), issue_private.as_deref())?;
             }
@@ -795,18 +908,19 @@ impl Store {
         Ok(value)
     }
     pub fn observation_comments(&mut self, key: &str, before: Option<i64>) -> Result<Value> {
-        self.observation_comments_as(None, key, before)
+        self.observation_comments_as(BoardRead::Key(None), key, before)
     }
 
     pub(crate) fn observation_comments_as(
         &mut self,
-        token: Option<&str>,
+        reader: BoardRead<'_>,
         key: &str,
         before: Option<i64>,
     ) -> Result<Value> {
         let tx = self.conn.transaction()?;
-        let agent = Self::authenticated_actor(&tx, token)?;
-        let private = issue_scope(&tx, agent.as_deref(), key)?.is_some();
+        let agent = reader.agent(&tx)?;
+        let access = reader.scope(&agent);
+        let private = issue_scope(&tx, access, key)?.is_some();
         let value = observation_comments(&tx, key, before, private)?;
         tx.commit()?;
         Ok(value)
@@ -876,6 +990,102 @@ impl Store {
         let authenticated = Self::authenticated_actor(&tx, token)?;
         let authenticated = authenticated.as_deref();
         let actor = authenticated.or(local).expect("one authentication mode");
+        Self::execute_admitted(tx, actor, authenticated, None, key, command)
+    }
+
+    pub(crate) fn execute_as_operator(
+        &mut self,
+        session: &OperatorSession,
+        key: Option<&str>,
+        command: Command,
+    ) -> Result<(Value, bool)> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        session.protect(|identity| {
+            // A positive allowlist, not a carve-out in the machine dispatcher.
+            use Command::*;
+            let allowed = match &command {
+                ProjectCreate { .. }
+                | ProjectMemberGrant { .. }
+                | ProjectMemberRevoke { .. }
+                | IssueCreate { .. }
+                | CommentAdd { .. }
+                | IssueAssign { .. }
+                | IssueReview { .. }
+                | LinkAdd { .. }
+                | LinkRemove { .. }
+                | SprintCreate { .. }
+                | SprintTransition { .. } => true,
+                IssueUpdate { lease_token, .. } | IssueTransition { lease_token, .. } => {
+                    lease_token.is_none()
+                }
+                _ => false,
+            };
+            if !allowed {
+                return Err(Error::Forbidden(
+                    "This operation is not available to the browser Board Operator".into(),
+                ));
+            }
+            if let Some(key) = key {
+                idempotency_key(key)?;
+            }
+            // ':' is forbidden in all agent and CLI actor identifiers.
+            let actor = format!("human:{}", identity.username);
+            Self::execute_admitted(tx, &actor, None, Some(&identity.username), key, command)
+        })
+    }
+
+    pub(crate) fn create_private_as_operator(
+        &mut self,
+        session: &OperatorSession,
+        key: Option<&str>,
+        owner: String,
+        name: String,
+        description: String,
+    ) -> Result<(Value, bool)> {
+        let enabled = self.private_creation;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        session.protect(|identity| {
+            if !enabled {
+                return Err(invalid("private project creation is disabled"));
+            }
+            if let Some(key) = key {
+                idempotency_key(key)?;
+            }
+            let actor = format!("human:{}", identity.username);
+            let hash = hash_request(
+                key,
+                &("project_create_private_for", &owner, &name, &description),
+            )?;
+            // No project ID exists yet. The receipt is reachable only by the
+            // named browser principal, not through a local or machine actor.
+            finish_command(tx, &actor, None, key.zip(hash), |tx| {
+                active_agent(tx, &owner)?;
+                let project = create_private_project(tx, &owner, name, description)?;
+                private_event(
+                    tx,
+                    &project.key,
+                    &actor,
+                    None,
+                    "private_project_created",
+                    json!({"owner":owner}),
+                )?;
+                Ok(private_project_value(project, &owner))
+            })
+        })
+    }
+
+    fn execute_admitted(
+        tx: Transaction<'_>,
+        actor: &str,
+        authenticated: Option<&str>,
+        human: Option<&str>,
+        key: Option<&str>,
+        command: Command,
+    ) -> Result<(Value, bool)> {
         let keyed_agent_status =
             authenticated.is_some() && matches!(command, Command::AgentSetActive { .. });
         let shared_filter_save = matches!(command, Command::FilterSave { .. });
@@ -896,54 +1106,22 @@ impl Store {
                 "saving shared filters is disabled after private project activation; use an ad hoc search",
             ));
         }
-        let private = admit_command(&tx, authenticated, &command)?;
+        let scope = if human.is_some() {
+            Scope::Operator
+        } else {
+            authenticated.into()
+        };
+        let private = admit_command(&tx, scope, &command)?;
         let projection = command.clone();
-        let Some(key) = key.filter(|_| !read_only(&command)) else {
-            let result = command_projection(
-                execute(&tx, actor, authenticated, private.as_deref(), command)?,
+        let key = key.filter(|_| !read_only(&command));
+        let hash = hash_request(key, &command)?;
+        finish_command(tx, actor, private.as_deref(), key.zip(hash), |tx| {
+            Ok(command_projection(
+                execute(tx, actor, authenticated, private.as_deref(), command, human)?,
                 &projection,
                 actor,
-            );
-            tx.commit()?;
-            return Ok((result, false));
-        };
-        let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&command)?));
-        let ttl = now() - IDEMPOTENCY_TTL;
-        let row = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
-        let previous = if let Some(project) = private.as_deref() {
-            tx.query_row("SELECT request_hash,response FROM private_idempotency WHERE project=?1 AND actor=?2 AND key=?3 AND created_at>?4", params![project,actor,key,ttl], row).optional()?
-        } else {
-            tx.query_row("SELECT request_hash,response FROM idempotency WHERE actor=?1 AND key=?2 AND created_at>?3", params![actor,key,ttl], row).optional()?
-        };
-        if let Some((previous_hash, response)) = previous {
-            if previous_hash != hash {
-                return Err(conflict(
-                    "idempotency key was already used with a different command",
-                ));
-            }
-            let mut response = serde_json::from_str(&response)?;
-            redact_leases(&mut response);
-            return Ok((response, true));
-        }
-        let result = command_projection(
-            execute(&tx, actor, authenticated, private.as_deref(), command)?,
-            &projection,
-            actor,
-        );
-        let mut stored_response = result.clone();
-        redact_leases(&mut stored_response);
-        if let Some(project) = private.as_deref() {
-            tx.execute("DELETE FROM private_idempotency WHERE project=?1 AND (created_at<=?2 OR (actor=?3 AND key=?4))", params![project, ttl, actor, key])?;
-            tx.execute("INSERT INTO private_idempotency(project,actor,key,request_hash,response,created_at) VALUES(?1,?2,?3,?4,?5,?6)", params![project, actor, key, hash, encode(&stored_response)?, now()])?;
-        } else {
-            tx.execute(
-                "DELETE FROM idempotency WHERE created_at<=?1 OR (actor=?2 AND key=?3)",
-                params![ttl, actor, key],
-            )?;
-            tx.execute("INSERT INTO idempotency(actor,key,request_hash,response,created_at) VALUES(?1,?2,?3,?4,?5)", params![actor, key, hash, encode(&stored_response)?, now()])?;
-        }
-        tx.commit()?;
-        Ok((result, false))
+            ))
+        })
     }
     /// The SQLite plan for the query a filter (and optional search text) runs, so that
     /// tests can prove the indexes are used instead of trusting timing.
@@ -981,7 +1159,7 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let agent = Self::authenticated_actor(&tx, token)?;
         let private = match project {
-            Some(p) if project_access(&tx, agent.as_deref(), p)? => Some(p),
+            Some(p) if project_access(&tx, agent.as_deref().into(), p)? => Some(p),
             _ => None,
         };
         match after {
@@ -1017,7 +1195,7 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let agent = Self::authenticated_actor(&tx, token)?;
         if let Some(p) = project
-            && project_access(&tx, agent.as_deref(), p)?
+            && project_access(&tx, agent.as_deref().into(), p)?
         {
             // Admit every private SSE frame separately. A buffered batch would
             // otherwise keep disclosing rows after revocation between frames.
@@ -1508,15 +1686,73 @@ fn read_only(c: &Command) -> bool {
     )
 }
 
+fn hash_request(key: Option<&str>, request: &impl serde::Serialize) -> Result<Option<String>> {
+    key.map(|_| {
+        Ok(format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(request)?)
+        ))
+    })
+    .transpose()
+}
+
+fn finish_command(
+    tx: Transaction<'_>,
+    actor: &str,
+    private: Option<&str>,
+    replay: Option<(&str, String)>,
+    apply: impl FnOnce(&Transaction<'_>) -> Result<Value>,
+) -> Result<(Value, bool)> {
+    let Some((key, hash)) = replay else {
+        let result = apply(&tx)?;
+        tx.commit()?;
+        return Ok((result, false));
+    };
+    let ttl = now() - IDEMPOTENCY_TTL;
+    let row = |r: &rusqlite::Row<'_>| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?));
+    let previous = if let Some(project) = private {
+        tx.query_row("SELECT request_hash,response FROM private_idempotency WHERE project=?1 AND actor=?2 AND key=?3 AND created_at>?4", params![project,actor,key,ttl], row).optional()?
+    } else {
+        tx.query_row("SELECT request_hash,response FROM idempotency WHERE actor=?1 AND key=?2 AND created_at>?3", params![actor,key,ttl], row).optional()?
+    };
+    if let Some((previous_hash, response)) = previous {
+        if previous_hash != hash {
+            return Err(conflict(
+                "idempotency key was already used with a different command",
+            ));
+        }
+        let mut response = serde_json::from_str(&response)?;
+        redact_leases(&mut response);
+        return Ok((response, true));
+    }
+    let result = apply(&tx)?;
+    let mut stored_response = result.clone();
+    redact_leases(&mut stored_response);
+    if let Some(project) = private {
+        tx.execute("DELETE FROM private_idempotency WHERE project=?1 AND (created_at<=?2 OR (actor=?3 AND key=?4))", params![project, ttl, actor, key])?;
+        tx.execute("INSERT INTO private_idempotency(project,actor,key,request_hash,response,created_at) VALUES(?1,?2,?3,?4,?5,?6)", params![project, actor, key, hash, encode(&stored_response)?, now()])?;
+    } else {
+        tx.execute(
+            "DELETE FROM idempotency WHERE created_at<=?1 OR (actor=?2 AND key=?3)",
+            params![ttl, actor, key],
+        )?;
+        tx.execute("INSERT INTO idempotency(actor,key,request_hash,response,created_at) VALUES(?1,?2,?3,?4,?5)", params![actor, key, hash, encode(&stored_response)?, now()])?;
+    }
+    tx.commit()?;
+    Ok((result, false))
+}
+
 fn execute(
     tx: &Transaction<'_>,
     actor: &str,
     authenticated: Option<&str>,
     private: Option<&str>,
     c: Command,
+    human: Option<&str>,
 ) -> Result<Value> {
     use Command::*;
-    if (!read_only(&c) || matches!(&c, ApiKeyList { .. } | WebhookList {}))
+    if human.is_none()
+        && (!read_only(&c) || matches!(&c, ApiKeyList { .. } | WebhookList {}))
         && !matches!(&c,AgentRegister{id,..} if id==actor)
     {
         active_agent(tx, actor)?;
@@ -1620,7 +1856,7 @@ fn execute(
             let n = limit(n)?;
             let parsed = parse_query(&text)?;
             if let Some(project) = &parsed.filter.project
-                && scope(tx, search_actor, project, project)?
+                && scope(tx, search_actor.into(), project, project)?
                 && parsed.fts.is_some()
             {
                 return Err(invalid(
@@ -1824,46 +2060,57 @@ fn execute(
         }
         ProjectCreatePrivate { name, description } => {
             let owner = authenticated.ok_or(Error::Unauthorized)?;
-            nonempty(&name, "name")?;
-            let p = Project {
-                key: format!("private-{}", uuid::Uuid::new_v4().simple()),
-                name,
-                description,
-            };
-            tx.execute(
-                "INSERT INTO projects(id,doc) VALUES(?1,?2)",
-                params![p.key, encode(&p)?],
-            )?;
-            tx.execute(
-                "INSERT INTO private_projects(project,owner) VALUES(?1,?2)",
-                params![p.key, owner],
-            )?;
-            crate::schema::enable_private_projects(tx)?;
-            Ok(
-                json!({"key":p.key,"name":p.name,"description":p.description,"owner":owner,"visibility":"private"}),
-            )
+            Ok(private_project_value(
+                create_private_project(tx, owner, name, description)?,
+                owner,
+            ))
         }
         ProjectMemberGrant { project, agent } => {
             active_agent(tx, &agent)?;
-            if agent != actor {
+            let owner = private_owner(tx, &project)?;
+            let changed = if owner.as_deref() != Some(agent.as_str()) {
                 tx.execute(
                     "INSERT OR IGNORE INTO project_members(project,agent) VALUES(?1,?2)",
                     params![project, agent],
+                )? != 0
+            } else {
+                false
+            };
+            let result = json!({"project":project,"agent":agent,"member":true});
+            if changed && human.is_some() {
+                private_event(
+                    tx,
+                    &project,
+                    actor,
+                    None,
+                    "project_member_granted",
+                    result.clone(),
                 )?;
             }
-            Ok(json!({"project":project,"agent":agent,"member":true}))
+            Ok(result)
         }
         ProjectMemberRevoke { project, agent } => {
-            if agent == actor {
+            if private_owner(tx, &project)?.as_deref() == Some(agent.as_str()) {
                 return Err(invalid("the project owner cannot be removed"));
             }
-            tx.execute(
+            let changed = tx.execute(
                 "DELETE FROM project_members WHERE project=?1 AND agent=?2",
                 params![project, agent],
-            )?;
-            Ok(json!({"project":project,"agent":agent,"member":false}))
+            )? != 0;
+            let result = json!({"project":project,"agent":agent,"member":false});
+            if changed && human.is_some() {
+                private_event(
+                    tx,
+                    &project,
+                    actor,
+                    None,
+                    "project_member_revoked",
+                    result.clone(),
+                )?;
+            }
+            Ok(result)
         }
-        ProjectList {} => Ok(json!(visible_projects(tx, authenticated)?)),
+        ProjectList {} => Ok(json!(visible_projects(tx, authenticated.into())?)),
         IssueCreate {
             project,
             kind,
@@ -1920,7 +2167,7 @@ fn execute(
         }
         IssueList { filter } => {
             if let Some(project) = &filter.project {
-                scope(tx, authenticated, project, project)?;
+                scope(tx, authenticated.into(), project, project)?;
             }
             let n = limit(filter.limit)?;
             let (hits, total) = select_issues(tx, &filter, None, Some((filter.offset, n)))?;
@@ -2029,6 +2276,11 @@ fn execute(
             revision(&i, expected_revision)?;
             if let Some(a) = &assignee {
                 active_agent(tx, a)?;
+            }
+            if human.is_some() && i.lease.is_some() {
+                return Err(conflict(
+                    "Only the worker can release a claim; reclaim expired work locally",
+                ));
             }
             // Explicit reassignment revokes a claim and returns interrupted work to ready.
             if i.lease.is_some()
@@ -2204,7 +2456,12 @@ fn execute(
             if submission.id != submission_id {
                 return Err(conflict("submission changed; inspect current evidence"));
             }
-            if submission.actor == actor || i.assignee.as_deref() == Some(actor) {
+            if submission.actor == actor
+                || i.assignee.as_deref() == Some(actor)
+                || human.is_some_and(|name| {
+                    submission.actor == name || i.assignee.as_deref() == Some(name)
+                })
+            {
                 return Err(conflict("reviewer must be independent of the worker"));
             }
             nonempty(&note, "review note")?;
@@ -2378,6 +2635,9 @@ fn execute(
         CommentAdd { key, body } => {
             let _: Issue = get(tx, "issues", &key)?;
             nonempty(&body, "body")?;
+            if human.is_some() {
+                crate::schema::enable_human_comments(tx)?;
+            }
             let ts = now();
             let id = if private.is_some() {
                 tx.query_row(

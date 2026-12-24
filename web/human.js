@@ -122,9 +122,10 @@ async function restore(initial = false) {
     if (previous !== active || busy || binding !== sessionStorage.getItem("workboard-human-binding")) return;
     if (confirmed !== binding || !human) return loginPrompt("Your sign-in is no longer valid.");
     if (previous) return;
-    if (human.role === "board_viewer") {
+    if (["board_viewer", "board_operator"].includes(human.role)) {
       sessionStorage.removeItem("workboard-key");
-      location.replace("/");
+      const bookmark = boardBookmark.fromHash(location.hash);
+      location.replace(`/${boardBookmark.fragment(bookmark)}`);
       return;
     }
     const admin = human.role === "account_admin";

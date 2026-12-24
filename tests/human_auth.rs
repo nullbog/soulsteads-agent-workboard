@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
     sync::mpsc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const ADMIN: &str = "Synthetic admin phrase only";
@@ -125,8 +125,15 @@ impl Board {
         self.start_with(&["--human-dev-allow-http-loopback"])
     }
     fn start_with(&self, options: &[&str]) -> (Server, Client) {
+        self.start_configured(options, false)
+    }
+    fn start_configured(&self, options: &[&str], enable_private: bool) -> (Server, Client) {
         let mut proc = Server(
             self.cli()
+                .env(
+                    "WORKBOARD_ENABLE_PRIVATE_PROJECTS",
+                    if enable_private { "1" } else { "0" },
+                )
                 .args(["web", "--listen", "127.0.0.1:0"])
                 .args(options)
                 .stdout(Stdio::piped())
@@ -270,6 +277,485 @@ fn cookie(response: &ureq::http::Response<ureq::Body>) -> String {
     let cookie = header.split(';').next().unwrap();
     assert!(cookie.starts_with(&format!("{COOKIE}=")));
     cookie.to_string()
+}
+
+#[test]
+fn denied_board_commands_do_not_wait_for_a_board_writer() {
+    let board = Board::new();
+    board.bootstrap();
+    const OPERATOR: &str = "Synthetic board operator phrase only";
+    board.ok(
+        &["--as", "operator", "create", "reader", "board-operator"],
+        &format!("{ADMIN}\n{OPERATOR}\n"),
+    );
+    board.ok(
+        &["--as", "operator", "create", "observer", "board-viewer"],
+        &format!("{ADMIN}\n{VIEWER}\n"),
+    );
+    let (_server, http) = board.start();
+    let viewer = http.sign_in("observer", VIEWER);
+    let expired = http.sign_in("reader", OPERATOR);
+    assert_eq!(http.read("/api/human/session", &expired).status(), 200);
+    assert_eq!(
+        board
+            .db()
+            .execute(
+                "UPDATE sessions SET expires_at=1 WHERE username='reader'",
+                []
+            )
+            .unwrap(),
+        1
+    );
+    let post = |session: &BrowserSession, data: &str| {
+        http.http
+            .post(format!("{}/api/human/commands", http.origin))
+            .header("Origin", &http.origin)
+            .header("Content-Type", "application/json")
+            .header("Cookie", &session.cookie)
+            .header(BINDING, &session.binding)
+            .send(data)
+            .unwrap()
+    };
+    let data = r#"{"op":"comment_add","key":"QA-1","body":"Writer reservation probe"}"#;
+    let mut independent = rusqlite::Connection::open(board.path().join("board.sqlite3")).unwrap();
+    let writer = independent
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    let mut results = Vec::new();
+    for (label, session, data, expected) in [
+        ("ordinary viewer", &viewer, data, 403),
+        ("expired operator", &expired, data, 401),
+        ("ordinary viewer with invalid JSON", &viewer, "{", 403),
+    ] {
+        let start = Instant::now();
+        let status = post(session, data).status().as_u16();
+        let elapsed = start.elapsed();
+        println!("While holding board writer: {label} returned {status} in {elapsed:?}");
+        results.push((label, status, expected, elapsed));
+    }
+    writer.rollback().unwrap();
+    let live = http.sign_in("reader", OPERATOR);
+    let accepted = post(&live, data);
+    assert_eq!(accepted.status(), 200);
+    assert_eq!(body(accepted)["actor"], "human:reader");
+    println!("After release: live operator returned 200 as human:reader");
+    for (label, actual, expected, elapsed) in results {
+        assert_eq!(actual, expected, "{label} after {elapsed:?}");
+        assert!(elapsed < Duration::from_secs(3), "{label} took {elapsed:?}");
+    }
+}
+
+#[test]
+fn named_board_operator_edits_private_work_without_becoming_the_worker() {
+    let board = Board::new();
+    board.bootstrap();
+    const OPERATOR: &str = "Synthetic board operator phrase only";
+    board.ok(
+        &["--as", "operator", "create", "reader", "board-operator"],
+        &format!("{ADMIN}\n{OPERATOR}\n"),
+    );
+    board.ok(
+        &["--as", "operator", "create", "observer", "board-viewer"],
+        &format!("{ADMIN}\n{VIEWER}\n"),
+    );
+    let mut store = Store::open(board.path().join("board.sqlite3"))
+        .unwrap()
+        .allow_private_project_creation();
+    let mut worker = |value| {
+        store
+            .execute_with_api_key(&board.key, None, serde_json::from_value(value).unwrap())
+            .unwrap()
+            .0
+    };
+    let private = worker(json!({"op":"project_create_private","name":"Restricted plans"}));
+    let project = private["key"].as_str().unwrap();
+    let issue = worker(
+        json!({"op":"issue_create","project":project,"kind":"task","title":"Private work","assignee":"reader"}),
+    );
+    let key = issue["key"].as_str().unwrap();
+    worker(
+        json!({"op":"issue_transition","key":key,"state":"ready","expected_revision":issue["revision"]}),
+    );
+    let claimed = worker(json!({"op":"issue_claim","project":project,"key":key}));
+    let claim = &claimed["claimed"];
+    let lease = claim["lease"]["token"].as_str().unwrap();
+    let (_server, http) = board.start();
+    let admin = http.sign_in("operator", ADMIN);
+    let viewer = http.sign_in("observer", VIEWER);
+    let operator = http.sign_in("reader", OPERATOR);
+    let overview = body(http.read(&format!("/api/overview?project={project}"), &operator));
+    assert_eq!(overview["projects"][1]["key"], project, "{overview}");
+    let issue_path = format!("/api/issues/{key}");
+    let detail = body(http.read(&issue_path, &operator));
+    assert_eq!(detail["issue"]["key"], key);
+    assert!(detail["issue"]["lease"]["expires_at"].is_number());
+    assert!(!detail.to_string().contains(lease));
+    assert_eq!(http.read(&issue_path, &viewer).status(), 404);
+    assert_eq!(http.read(&issue_path, &admin).status(), 403);
+    let send = |session: &BrowserSession,
+                origin: Option<&str>,
+                binding: &str,
+                replay: &str,
+                value: &Value| {
+        let mut request = http
+            .http
+            .post(format!("{}/api/human/commands", http.origin))
+            .header("Content-Type", "application/json")
+            .header("Cookie", &session.cookie)
+            .header(BINDING, binding)
+            .header("Idempotency-Key", replay);
+        if let Some(origin) = origin {
+            request = request.header("Origin", origin);
+        }
+        request.send(value.to_string()).unwrap()
+    };
+    let comment = json!({"op":"comment_add","key":key,"body":"Operator's private note"});
+    // Both legacy comments and their derived search state must survive the
+    // first named human comment's backwards-compatible table expansion.
+    let query = json!({"op":"issue_search","query":"\"synthetic fixture comment\""});
+    let prior_search = worker(query.clone());
+    assert_eq!(prior_search["total"], 1);
+    for session in [&viewer, &admin] {
+        assert_eq!(
+            send(
+                session,
+                Some(&http.origin),
+                &session.binding,
+                "note",
+                &comment
+            )
+            .status(),
+            403
+        );
+    }
+    assert_eq!(
+        send(&operator, None, &operator.binding, "note", &comment).status(),
+        403
+    );
+    assert_eq!(
+        send(
+            &operator,
+            Some("http://127.0.0.1:1"),
+            &operator.binding,
+            "note",
+            &comment
+        )
+        .status(),
+        403
+    );
+    assert_eq!(
+        send(
+            &operator,
+            Some(&http.origin),
+            &viewer.binding,
+            "note",
+            &comment
+        )
+        .status(),
+        401
+    );
+    assert_eq!(
+        http.post(
+            "/api/commands",
+            &http.origin,
+            &operator.cookie,
+            comment.clone()
+        )
+        .status(),
+        401
+    );
+    for command in [
+        json!({"op":"issue_release","key":key,"lease_token":lease}),
+        json!({"op":"api_key_create","agent":"reader","label":"denied"}),
+        json!({"op":"agent_set_active","id":"reader","active":false}),
+    ] {
+        assert_eq!(
+            send(
+                &operator,
+                Some(&http.origin),
+                &operator.binding,
+                "not-allowed",
+                &command
+            )
+            .status(),
+            403
+        );
+    }
+    let cross_link = json!({"op":"link_add","source":key,"target":"QA-1","kind":"relates_to"});
+    assert_eq!(
+        send(
+            &operator,
+            Some(&http.origin),
+            &operator.binding,
+            "cross-link",
+            &cross_link
+        )
+        .status(),
+        400
+    );
+    let cancel = json!({"op":"issue_transition","key":key,"expected_revision":claim["revision"],"state":"canceled"});
+    assert_eq!(
+        send(
+            &operator,
+            Some(&http.origin),
+            &operator.binding,
+            "cancel",
+            &cancel
+        )
+        .status(),
+        409
+    );
+    let receipt = send(
+        &operator,
+        Some(&http.origin),
+        &operator.binding,
+        "note",
+        &comment,
+    );
+    let status = receipt.status();
+    let persisted = body(receipt);
+    assert_eq!(status, 200, "{persisted}");
+    assert_eq!(persisted["actor"], "human:reader");
+    let replay = send(
+        &operator,
+        Some(&http.origin),
+        &operator.binding,
+        "note",
+        &comment,
+    );
+    assert_eq!(replay.status(), 200);
+    assert_eq!(&replay.headers()["idempotent-replayed"], "true");
+    let events = body(http.read(&format!("{issue_path}/events"), &operator));
+    let notes: Vec<_> = events["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "comment_added")
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["actor"], "human:reader");
+    assert_eq!(worker(query), prior_search);
+    let public_comment = json!({"op":"comment_add","key":"QA-1","body":"uniqueoperatorlexeme"});
+    let public = send(
+        &operator,
+        Some(&http.origin),
+        &operator.binding,
+        "public-note",
+        &public_comment,
+    );
+    assert_eq!(public.status(), 200);
+    assert_eq!(body(public)["actor"], "human:reader");
+    assert_eq!(
+        worker(json!({"op":"issue_search","query":"uniqueoperatorlexeme"}))["total"],
+        1
+    );
+    let worker_readback = worker(json!({"op":"issue_get","key":key}));
+    assert_eq!(worker_readback["issue"]["revision"], claim["revision"]);
+    assert_eq!(worker_readback["issue"]["lease"]["token"], lease);
+    let assignment = json!({"op":"issue_assign","key":key,"expected_revision":claim["revision"],"assignee":"reader"});
+    assert_eq!(
+        send(
+            &operator,
+            Some(&http.origin),
+            &operator.binding,
+            "requeue",
+            &assignment
+        )
+        .status(),
+        409
+    );
+    let submission = worker(
+        json!({"op":"issue_submit","key":key,"expected_revision":claim["revision"],
+        "lease_token":lease,"summary":"Worker evidence","evidence":[{"reference":"fixture","summary":"Independent review needed"}]}),
+    );
+    let approval = json!({"op":"issue_review","key":key,"expected_revision":submission["revision"],
+        "submission_id":submission["submission"]["id"],"approved":true,"note":"Cannot review under matching name"});
+    assert_eq!(
+        send(
+            &operator,
+            Some(&http.origin),
+            &operator.binding,
+            "self-review",
+            &approval
+        )
+        .status(),
+        409
+    );
+    let done = json!({"op":"issue_transition","key":key,"expected_revision":submission["revision"],"state":"done"});
+    assert_eq!(
+        send(
+            &operator,
+            Some(&http.origin),
+            &operator.binding,
+            "premature-closure",
+            &done
+        )
+        .status(),
+        409
+    );
+    let unresolved = worker(json!({"op":"issue_get","key":key}));
+    assert_eq!(unresolved["issue"]["state"], "in_review");
+    assert!(unresolved["issue"]["review"].is_null());
+    let replacement = http.replace_session("reader", OPERATOR, &operator.cookie);
+    assert_eq!(
+        send(
+            &replacement,
+            Some(&http.origin),
+            &operator.binding,
+            "note",
+            &comment
+        )
+        .status(),
+        401
+    );
+    assert_eq!(
+        send(
+            &operator,
+            Some(&http.origin),
+            &operator.binding,
+            "note",
+            &comment
+        )
+        .status(),
+        401
+    );
+    board.ok(
+        &["--as", "operator", "set-role", "reader", "board-viewer"],
+        &format!("{ADMIN}\n"),
+    );
+    assert_eq!(
+        send(
+            &replacement,
+            Some(&http.origin),
+            &replacement.binding,
+            "note",
+            &comment
+        )
+        .status(),
+        401
+    );
+    assert_eq!(http.read(&issue_path, &replacement).status(), 401);
+}
+
+#[test]
+fn operator_manages_restricted_membership_without_widening_machine_or_observer_scope() {
+    let board = Board::new();
+    board.bootstrap();
+    let (_old_server, old_http) = board.start();
+    let old_admin = old_http.sign_in("operator", ADMIN);
+    board.ok(
+        &["--as", "operator", "create", "planner", "board-operator"],
+        &format!("{ADMIN}\n{VIEWER}\n"),
+    );
+    assert_eq!(
+        old_http.read("/api/human/accounts", &old_admin).status(),
+        200
+    );
+    let mut store = Store::open(board.path().join("board.sqlite3")).unwrap();
+    store
+        .execute(
+            "reader",
+            serde_json::from_value(
+                json!({"op":"agent_register","id":"scoped","name":"Scoped worker"}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let worker_key = store
+        .execute(
+            "reader",
+            serde_json::from_value(
+                json!({"op":"api_key_create","agent":"scoped","label":"Synthetic scoped control"}),
+            )
+            .unwrap(),
+        )
+        .unwrap()["api_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let private = json!({"op":"project_create_private_for","name":"Board operator private project","owner":"reader"});
+    let send = |http: &Client, session: &BrowserSession, key: &str, value: &Value| {
+        http.http
+            .post(format!("{}/api/human/commands", http.origin))
+            .header("Content-Type", "application/json")
+            .header("Cookie", &session.cookie)
+            .header("Origin", &http.origin)
+            .header(BINDING, &session.binding)
+            .header("Idempotency-Key", key)
+            .send(value.to_string())
+            .unwrap()
+    };
+    let old_login = old_http.sign_in("planner", VIEWER);
+    assert_eq!(
+        send(&old_http, &old_login, "private-create", &private).status(),
+        400
+    );
+    let (_server, http) = board.start_configured(&["--human-dev-allow-http-loopback"], true);
+    let operator = http.sign_in("planner", VIEWER);
+    let reply = send(&http, &operator, "private-create", &private);
+    let status = reply.status();
+    let result = body(reply);
+    assert_eq!(status, 200, "{result}");
+    let project = result["key"].as_str().unwrap();
+    assert_eq!(result["owner"], "reader");
+    let replay = send(&http, &operator, "private-create", &private);
+    assert_eq!(replay.status(), 200);
+    assert_eq!(&replay.headers()["idempotent-replayed"], "true");
+    assert_eq!(body(replay)["key"], project);
+    let get = |token: &str, path: &str| {
+        http.http
+            .get(format!("{}{path}", http.origin))
+            .header("Authorization", format!("Bearer {token}"))
+            .call()
+            .unwrap()
+    };
+    let scope = format!("/api/overview?project={project}");
+    assert_eq!(get(&board.key, &scope).status(), 200);
+    assert_eq!(get(&worker_key, &scope).status(), 404);
+    let attempt = json!({"op":"issue_create","project":project,"title":"Restricted issue","kind":"task","assignee":"scoped"});
+    assert_eq!(send(&http, &operator, "create", &attempt).status(), 400);
+    let grant = json!({"op":"project_member_grant","project":project,"agent":"scoped"});
+    assert_eq!(send(&http, &operator, "grant", &grant).status(), 200);
+    assert_eq!(get(&worker_key, &scope).status(), 200);
+    let receipt = send(&http, &operator, "create", &attempt);
+    assert_eq!(receipt.status(), 200);
+    assert_eq!(body(receipt)["assignee"], "scoped");
+    let remove_owner = json!({"op":"project_member_revoke","project":project,"agent":"reader"});
+    assert_eq!(
+        send(&http, &operator, "remove-owner", &remove_owner).status(),
+        400
+    );
+    let revoke = json!({"op":"project_member_revoke","project":project,"agent":"scoped"});
+    assert_eq!(send(&http, &operator, "revoke", &revoke).status(), 200);
+    assert_eq!(get(&worker_key, &scope).status(), 404);
+    let state = body(http.read(&scope, &operator));
+    assert_eq!(state["project_members"], json!([]));
+    let activity = &state["activity"]["items"];
+    assert_eq!(activity[0]["action"], "project_member_revoked");
+    assert_eq!(activity[0]["actor"], "human:planner");
+    assert_eq!(activity[1]["action"], "issue_created");
+    assert_eq!(activity[2]["action"], "project_member_granted");
+    assert_eq!(activity[3]["action"], "private_project_created");
+    let machine = http
+        .http
+        .post(format!("{}/api/commands", http.origin))
+        .header("Authorization", format!("Bearer {}", board.key))
+        .header("Content-Type", "application/json")
+        .send(private.to_string())
+        .unwrap();
+    assert_eq!(machine.status(), 422);
+    let mixed = http
+        .http
+        .post(format!("{}/api/human/commands", http.origin))
+        .header("Authorization", format!("Bearer {}", board.key))
+        .header("Content-Type", "application/json")
+        .header("Cookie", &operator.cookie)
+        .header("Origin", &http.origin)
+        .header(BINDING, &operator.binding)
+        .send(grant.to_string())
+        .unwrap();
+    assert_eq!(mixed.status(), 403);
+    assert_eq!(get(&worker_key, &scope).status(), 404);
 }
 
 #[test]

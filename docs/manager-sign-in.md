@@ -1,6 +1,6 @@
 # Open Workboard from Agent Manager
 
-This optional same-host integration opens the Workboard dashboard as a **read-only viewer**. It does not grant an agent identity, command access, or activity administration. Use an ordinary agent key for editing. It requires a compatible build of Agent Manager and Workboard; the published releases may not include it yet.
+This optional same-host integration opens the Workboard dashboard as a **read-only viewer**. It does not grant an agent identity, command access, activity administration, or access to private projects. To edit, sign in separately with a named Board Operator account or an ordinary agent key. The integration requires a compatible build of Agent Manager and Workboard; the published releases may not include it yet.
 
 1. Run Workboard and Manager as the same trusted Unix user, on different ports bound to exactly `127.0.0.1`. Use direct loopback links, not a tunnel, proxy, container boundary, or LAN address. Use an isolated browser profile if the machine is shared or runs untrusted local web services. Cookies are not isolated by port; only a short, single-use bootstrap cookie is used.
 2. Configure the existing Workboard dashboard viewer key and SHA-256 verifier. Save the actual `wbv_…` key as an API credential in Manager's Vault. Do not use an agent or activity administrator key.

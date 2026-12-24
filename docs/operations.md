@@ -314,13 +314,14 @@ Use HTTPS when making the service accessible beyond localhost.
 ### Named local human accounts (opt-in)
 
 Local accounts have exactly one role. They are separate from agents even when
-the names match. Human sessions cannot run commands, edit board data, open the
-event stream, or administer agent keys or webhooks. Existing agent, `wbv_`, and
-`wba_` key behavior is unchanged.
+the names match. Human sessions do not open the agent event stream or administer
+agent keys or webhooks. Only the explicit `board-operator` role can edit board
+data. Existing agent, `wbv_`, and `wba_` key behavior is unchanged.
 
 | Local CLI role | Browser permission |
 | --- | --- |
 | `board-viewer` | Existing read-only dashboard: project snapshots, project activity, issue details, comments and history, with existing observer redaction. The dashboard polls instead of opening an event stream. |
+| `board-operator` | The board across legacy and private projects, with redacted lease tokens, and the bounded planning actions described below. The dashboard polls. This role does not grant account administration. |
 | `activity-reader` | The global event metadata projection at `/api/human/activity` (no event payloads or board detail routes). |
 | `account-admin` | Account names, roles and enabled status at `/api/human/accounts`. Account changes require the protected local CLI. This role does not imply board or activity access. |
 
@@ -396,12 +397,52 @@ and session token digests, not raw credentials. Browser cookies are Secure,
 HttpOnly and SameSite=Strict. Sessions expire after eight hours and survive
 server restart until expiry or revocation. A tab keeps a nonsecret session binding
 for reloads; a cookie from a replacement sign-in in another tab does not grant
-that tab reads or sign-out. A stale tab must sign in again. Logout revokes only
+that tab reads, writes, or sign-out. A stale tab must sign in again. Logout revokes only
 the matching session. Role and password changes, disabling an account and `revoke-sessions` revoke
 all its sessions. The limit is eight sessions per account and 256 accounts per
 store. The listener limits password verification concurrency and sign-in attempts;
 rate limiting is process-local and shared, not per username. Protect the OS user,
 database and backups as authentication authority; an OS administrator is trusted.
+
+### Provisioning a Board Operator
+
+Use an existing host-local account administrator to create a dedicated account.
+The owner enrolled or bootstrapped above is an account administrator, **not** a
+Board Operator. Neither older human roles nor activity-administrator keys are
+promoted automatically. Use `set-role NAME board-operator` with the same local
+administrator authority if explicitly repurposing an account; its old sessions
+are revoked. Upgrade account clients before the first grant: that grant upgrades
+the separate account database to version 3, which older binaries cannot open.
+
+```sh
+{
+  systemd-ask-password 'Workboard administrator password:' &&
+    systemd-ask-password 'Password for the named board operator:'
+} | soulsteads-workboard --human-auth-dir "$auth_dir" \
+      accounts --as operator create planner board-operator
+```
+
+Sign in with that account to use the normal project, issue, comment, relationship,
+assignment, independent review and sprint controls. **Projects & sprints** shows
+private-project membership controls for the selected private project. Private
+creation also requires the service's existing `WORKBOARD_ENABLE_PRIVATE_PROJECTS=1`
+opt-in and its upgrade precautions. The operator chooses an existing active agent
+as private project owner; the human does not become an agent or receive a key.
+Private project creation and changed membership are recorded in private project
+activity. No membership change grants a browser credential to an agent.
+
+Writes go to `POST /api/human/commands`, not the legacy agent dispatcher. Workboard
+requires an exact configured Host and Origin, the same-origin session cookie and
+its tab binding, and rechecks the live role/session at the board transaction before
+performing or replaying a write. Requests cannot choose an actor. Events and
+comments use `human:USERNAME`, distinct from the agent or CLI actor namespace.
+Assignments still require an active project member. Links cannot cross a private
+project boundary. Edits, transitions and reassignment cannot take over a leased
+issue; the operator cannot claim, release, renew or submit evidence for the worker.
+A same-named worker's submission still requires another reviewer. Closure still
+requires independent approval of the current evidence. Account/credential changes,
+agent registration/status, worker recovery, webhooks, and saved-filter management
+are not browser Operator actions.
 
 ## Quickstart options
 

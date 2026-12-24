@@ -596,6 +596,21 @@ mod tests {
                 .status(),
             401
         );
+        assert_eq!(
+            app.clone()
+                .oneshot(
+                    post_to("/api/human/commands")
+                        .header(header::ORIGIN, "http://127.0.0.1:4020")
+                        .header(header::AUTHORIZATION, format!("Bearer {session}"))
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from("{}"))
+                        .unwrap()
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
         let response = app
             .clone()
             .oneshot(

@@ -1,7 +1,8 @@
 //! Embedded observer dashboard and authenticated agent HTTP access.
 mod human;
 
-use crate::accounts::{Accounts, Identity, Role};
+use crate::accounts::{Accounts, Identity};
+use crate::store::{BoardRead, OperatorSession};
 use crate::{Agent, Command, Error, Event, Store, redact_leases, webhooks::Database};
 use axum::{
     Extension, Json, Router,
@@ -72,14 +73,7 @@ impl Default for Hub {
 enum Session {
     Agent(Agent, String),
     BoardViewer,
-    Human(Identity),
-}
-
-fn observer_key(session: Option<Extension<Session>>) -> Option<String> {
-    match session {
-        Some(Extension(Session::Agent(_, token))) => Some(token),
-        _ => None, // viewer and activity admin have no membership authority
-    }
+    Human(Identity, Option<Arc<OperatorSession>>),
 }
 
 #[derive(Default, Deserialize)]
@@ -274,6 +268,15 @@ fn router_with_access(
             }),
         )
         .route(
+            "/board-bookmark.js",
+            get(|| async {
+                asset(
+                    "text/javascript; charset=utf-8",
+                    include_str!("../web/board-bookmark.js"),
+                )
+            }),
+        )
+        .route(
             "/styles.css",
             get(|| async { asset("text/css; charset=utf-8", include_str!("../web/styles.css")) }),
         )
@@ -338,7 +341,7 @@ async fn session(Extension(session): Extension<Session>) -> Json<Value> {
     Json(match session {
         Session::Agent(agent, _) => json!({"agent":agent}),
         Session::BoardViewer => json!({"role":"board_viewer"}),
-        Session::Human(identity) => json!({"human":identity}),
+        Session::Human(identity, _) => json!({"human":identity}),
     })
 }
 
@@ -353,9 +356,11 @@ async fn authenticate_board(
         && !request.headers().contains_key(header::AUTHORIZATION)
         && human::has_cookie(request.headers())
     {
-        match human::authorize(human, &request, Role::BoardViewer).await {
-            Ok(identity) => {
-                request.extensions_mut().insert(Session::Human(identity));
+        match human::authorize_board(human, &request).await {
+            Ok((identity, operator)) => {
+                request
+                    .extensions_mut()
+                    .insert(Session::Human(identity, operator.map(Arc::new)));
                 next.run(request).await
             }
             Err(denied) => denied.into_response(),
@@ -433,6 +438,8 @@ fn failure(error: Error) -> Response {
     }
     let status = match error {
         Error::Forbidden(_) => StatusCode::FORBIDDEN,
+        Error::HumanUnauthorized => StatusCode::UNAUTHORIZED,
+        Error::HumanUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         Error::NotFound(_) => StatusCode::NOT_FOUND,
         Error::Invalid(_) => StatusCode::BAD_REQUEST,
         Error::Conflict(_) => StatusCode::CONFLICT,
@@ -481,14 +488,27 @@ async fn query_replayable(
             .into_response(),
     }
 }
+async fn query_board(
+    db: Database,
+    session: Option<Extension<Session>>,
+    f: impl FnOnce(&mut Store, BoardRead<'_>) -> Result<Value, Error> + Send + 'static,
+) -> Response {
+    query(db, true, move |store| match session.map(|e| e.0) {
+        Some(Session::Human(_, Some(operator))) => {
+            operator.protect(|_| f(store, BoardRead::Operator))
+        }
+        Some(Session::Agent(_, token)) => f(store, BoardRead::Key(Some(&token))),
+        _ => f(store, BoardRead::Key(None)),
+    })
+    .await
+}
 async fn overview(
     State(db): State<Database>,
     session: Option<Extension<Session>>,
     Query(q): Query<Browse>,
 ) -> Response {
-    let token = observer_key(session);
-    query(db, true, move |s| {
-        s.observation_as(token.as_deref(), q.project.as_deref())
+    query_board(db, session, move |s, reader| {
+        s.observation_as(reader, q.project.as_deref())
     })
     .await
 }
@@ -497,9 +517,8 @@ async fn activity(
     session: Option<Extension<Session>>,
     Query(q): Query<Browse>,
 ) -> Response {
-    let token = observer_key(session);
-    query(db, true, move |s| {
-        s.observation_activity_as(token.as_deref(), q.project.as_deref(), None, q.before)
+    query_board(db, session, move |s, reader| {
+        s.observation_activity_as(reader, q.project.as_deref(), None, q.before)
     })
     .await
 }
@@ -512,9 +531,8 @@ async fn issue(
     session: Option<Extension<Session>>,
     Path(key): Path<String>,
 ) -> Response {
-    let token = observer_key(session);
-    query(db, true, move |s| {
-        s.observation_issue_as(token.as_deref(), &key)
+    query_board(db, session, move |s, reader| {
+        s.observation_issue_as(reader, &key)
     })
     .await
 }
@@ -524,9 +542,8 @@ async fn issue_activity(
     Path(key): Path<String>,
     Query(q): Query<Browse>,
 ) -> Response {
-    let token = observer_key(session);
-    query(db, true, move |s| {
-        s.observation_activity_as(token.as_deref(), None, Some(&key), q.before)
+    query_board(db, session, move |s, reader| {
+        s.observation_activity_as(reader, None, Some(&key), q.before)
     })
     .await
 }
@@ -536,9 +553,8 @@ async fn comments(
     Path(key): Path<String>,
     Query(q): Query<Browse>,
 ) -> Response {
-    let token = observer_key(session);
-    query(db, true, move |s| {
-        s.observation_comments_as(token.as_deref(), &key, q.before)
+    query_board(db, session, move |s, reader| {
+        s.observation_comments_as(reader, &key, q.before)
     })
     .await
 }
@@ -598,7 +614,7 @@ async fn stream(
     let agent_token = match session {
         Session::Agent(_, token) => Some(token),
         Session::BoardViewer => None,
-        Session::Human(_) => return unauthorized(),
+        Session::Human(..) => return unauthorized(),
     };
     let resume = headers
         .get("last-event-id")

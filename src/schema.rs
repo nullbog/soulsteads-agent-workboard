@@ -28,6 +28,46 @@ pub(crate) fn enable_private_projects(conn: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Expand comment authors on the first named human comment. The columns and
+/// cursor ordering stay wire- and storage-compatible with earlier board readers;
+/// the account store, not the board version, fences older authentication code.
+/// Keep this independent of the private-project activation fence.
+pub(crate) fn enable_human_comments(conn: &Connection) -> Result<(), Error> {
+    if exists(conn, "trigger", "human_or_agent_comment")? {
+        return Ok(());
+    }
+    let private = conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))?
+        >= PRIVATE_PROJECT_VERSION;
+    conn.execute_batch("DROP TRIGGER issues_fts_insert;
+        DROP TRIGGER issues_fts_update;
+        DROP TRIGGER comments_fts_insert;
+        CREATE TABLE new_comments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, issue TEXT NOT NULL REFERENCES issues(id),
+            actor TEXT NOT NULL, body TEXT NOT NULL, created_at INTEGER NOT NULL
+        );
+        INSERT INTO new_comments SELECT id,issue,actor,body,created_at FROM comments;
+        DELETE FROM sqlite_sequence WHERE name='new_comments';
+        INSERT INTO sqlite_sequence(name,seq) SELECT 'new_comments',seq FROM sqlite_sequence WHERE name='comments';
+        DROP TABLE comments;
+        ALTER TABLE new_comments RENAME TO comments;
+        CREATE INDEX comments_issue ON comments(issue,id);
+        CREATE TABLE new_private_comments (
+            issue TEXT NOT NULL REFERENCES issues(id), id INTEGER NOT NULL, actor TEXT NOT NULL,
+            body TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(issue,id)
+        ) WITHOUT ROWID;
+        INSERT INTO new_private_comments SELECT issue,id,actor,body,created_at FROM private_comments;
+        DROP TABLE private_comments;
+        ALTER TABLE new_private_comments RENAME TO private_comments;
+        CREATE TRIGGER human_or_agent_comment BEFORE INSERT ON comments
+        WHEN new.actor NOT GLOB 'human:?*' AND NOT EXISTS(SELECT 1 FROM agents WHERE id=new.actor)
+        BEGIN SELECT RAISE(ABORT, 'unknown comment actor'); END;
+        CREATE TRIGGER human_or_agent_private_comment BEFORE INSERT ON private_comments
+        WHEN new.actor NOT GLOB 'human:?*' AND NOT EXISTS(SELECT 1 FROM agents WHERE id=new.actor)
+        BEGIN SELECT RAISE(ABORT, 'unknown comment actor'); END;")?;
+    conn.execute_batch(&triggers(private))?;
+    Ok(())
+}
+
 /// Activate the artifact document format in the same transaction as its first
 /// write. Earlier binaries can still open boards without artifact submissions.
 pub(crate) fn enable_submission_artifacts(conn: &Connection) -> Result<(), Error> {

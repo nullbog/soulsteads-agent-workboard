@@ -11,6 +11,7 @@
     <title>Agent Workboard · Soulsteads</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/styles.css" />
+    <script src="/board-bookmark.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -165,6 +166,26 @@
               <label class="management-field">Description <textarea name="description" rows="2"></textarea></label>
               <p class="management-status" data-form-status role="status"></p>
               <button type="submit" class="management-primary">Create project</button>
+            </form>
+            <form id="create-private-project-form" class="management-form management-panel" aria-labelledby="new-private-project-title" hidden>
+              <h3 id="new-private-project-title">New private project</h3>
+              <p class="management-hint">Workboard generates a private key. Choose an existing active agent as owner.</p>
+              <label class="management-field">Project name <input name="name" required></label>
+              <label class="management-field">Description <textarea name="description" rows="2"></textarea></label>
+              <label class="management-field">Owner agent <select name="owner" required></select></label>
+              <p class="management-status" data-form-status role="status"></p>
+              <button type="submit" class="management-primary">Create private project</button>
+            </form>
+            <form id="private-project-members-form" class="management-form management-panel" aria-labelledby="private-project-members-title" hidden>
+              <h3 id="private-project-members-title">Private project access</h3>
+              <p id="private-project-owner" class="management-hint"></p>
+              <p id="private-project-members" class="management-hint"></p>
+              <label class="management-field">Member agent <select name="agent" required></select></label>
+              <p class="management-status" data-form-status role="status"></p>
+              <div class="management-actions">
+                <button type="submit" value="grant" class="management-secondary">Grant access</button>
+                <button type="submit" value="revoke" class="management-secondary">Revoke access</button>
+              </div>
             </form>
             <form id="create-sprint-form" class="management-form management-panel" aria-labelledby="new-sprint-title">
               <h3 id="new-sprint-title">New sprint</h3>
