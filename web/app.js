@@ -133,6 +133,8 @@ const sprintDrafts = new Map();
 let serverOffset = 0;
 let metricsExpired = -1;
 const agentWorkloads = new WeakMap();
+let agentRosterPending = null;
+let agentRosterReadback = null;
 let writerAgent = null;
 let writerAuthVersion = -1;
 let issueActionNotice = "";
@@ -354,6 +356,7 @@ function syncManagementAccess() {
   $("#create-issue").hidden = !canCreateIssue() || snapshot.issues.length === 0;
   $("#create-sprint-form").hidden = !projectReady;
   $("#planning-forms").hidden = !canManage;
+  syncAgentRosterAccess();
   syncPrivatePlanning(projectReady);
   $("#read-only-hint").hidden = canManage || !token || Boolean(adminSession);
   $("#access-mode").textContent = canManage ? "CAN EDIT" : "READ ONLY";
@@ -596,6 +599,9 @@ function authPrompt(message = "") {
   writerAgent = null;
   writerAuthVersion = -1;
   operations.clear();
+  agentRosterPending = agentRosterReadback = null;
+  $("#register-agent-form").reset();
+  setNotice($("#agent-roster-status"), "");
   sprintDrafts.clear();
   issueActionNotice = "";
   if ($("#create-issue-dialog")?.open) $("#create-issue-dialog").close();
@@ -907,6 +913,7 @@ async function refresh(initial = null) {
   $("#refresh").setAttribute("aria-disabled", "true");
   const requestedProject = selectedProject;
   const requestedAuth = authVersion;
+  const rosterReadback = initial ? null : agentRosterReadback;
   try {
     await discoverWriter(requestedAuth);
     if (authVersion !== requestedAuth || selectedProject !== requestedProject) return;
@@ -954,6 +961,13 @@ async function refresh(initial = null) {
         ).values(),
       ];
     snapshot = data;
+    // Only an overview started after the command settled can unlock toggles.
+    // Use the state it actually reports, even if another actor changed it.
+    if (rosterReadback && agentRosterReadback === rosterReadback &&
+        data.agents.some(({ id, active }) => id === rosterReadback.id && typeof active === "boolean")) {
+      agentRosterReadback = null;
+      signature = "";
+    }
     if (!adminSession) {
       const privateProject = data.projects.find((project) => project.key === data.project && project.visibility === "private");
       followEvents(privateProject?.key);
@@ -1476,10 +1490,80 @@ function renderAttention(now = Date.now() + serverOffset) {
     (replacement || $("#attention-reason")).focus({ preventScroll: true });
   }
 }
+function canManageAgentRoster() {
+  return Boolean(boardOperator() && view === "agents" && hasSelectedSnapshot());
+}
+function syncAgentRosterAccess() {
+  const form = $("#register-agent-form");
+  $("#agent-roster-tools").hidden = !canManageAgentRoster();
+  const registering = agentRosterPending?.op === "agent_register";
+  for (const field of form.querySelectorAll("input, textarea")) field.readOnly = registering;
+  form.querySelector("button").disabled = Boolean(agentRosterPending);
+  for (const button of $("#content").querySelectorAll("[data-agent-roster-id]")) {
+    button.setAttribute("aria-disabled", String(Boolean(agentRosterPending || agentRosterReadback)));
+  }
+}
+async function submitAgentRosterCommand(command, success) {
+  const changingStatus = command.op === "agent_set_active";
+  if (!canManageAgentRoster() || agentRosterPending || (changingStatus && agentRosterReadback)) return;
+  const operator = boardOperator();
+  const current = () => boardOperator() === operator;
+  // After readback, a status toggle is a new intent, not a retry of a
+  // previous command that happened to request the same active value.
+  const identity = changingStatus ? null : JSON.stringify(["agent-roster", operator.username, command]);
+  const operation = (identity && operations.get(identity)) || newOperation();
+  const status = $("#agent-roster-status");
+  if (Date.now() - operation.firstSent >= retryWindow) {
+    setNotice(status, "The safe retry window has ended. Check the current roster before proceeding.", "error");
+    return;
+  }
+  if (identity) operations.set(identity, operation);
+  agentRosterPending = command;
+  syncAgentRosterAccess();
+  setNotice(status, "Submitting once…");
+  try {
+    await postCommand(command, "", operation.key, operator);
+    if (!current()) return;
+    if (changingStatus) agentRosterReadback = command;
+    else {
+      operations.delete(identity);
+      $("#register-agent-form").reset();
+    }
+    setNotice(status, success, "success");
+    wake();
+  } catch (error) {
+    if (!current()) return;
+    if (error.unauthorized) return authPrompt(error.message);
+    const uncertain = error.uncertain || error.name === "TimeoutError" || error.name === "AbortError" || error instanceof TypeError || error instanceof SyntaxError;
+    if (uncertain) {
+      if (changingStatus) agentRosterReadback = command;
+      setNotice(status, changingStatus
+        ? "The result is unknown. Check the refreshed roster before choosing another status change. The browser did not retry it."
+        : "The result is unknown. Check the current roster before retrying the same command in this tab. The browser did not retry it.", "error");
+      wake();
+    } else {
+      if (identity) operations.delete(identity);
+      setNotice(status, error.message, "error");
+    }
+  } finally {
+    if (current()) {
+      agentRosterPending = null;
+      syncAgentRosterAccess();
+    }
+  }
+}
+function changeAgentStatus(agent) {
+  if (!canManageAgentRoster() || agentRosterPending || agentRosterReadback ||
+      snapshot.agents.find(({ id }) => id === agent.id)?.active !== agent.active) return;
+  if (agent.active && !confirm(`Deactivate @${agent.id} across the board? Its keys will stop working and its current work leases will expire. Existing assignments and history are kept.`)) return;
+  submitAgentRosterCommand({ op: "agent_set_active", id: agent.id, active: !agent.active },
+    `${agent.active ? "Deactivated" : "Activated"} @${agent.id}.`);
+}
 function renderAgents() {
   const content = $("#content");
   const active = document.activeElement;
   const focusedIssue = content.contains(active) ? active?.dataset.agentIssue : null;
+  const focusedAgent = content.contains(active) ? active?.dataset.agentRosterId : null;
   $("#issue-count").textContent = snapshot.agents.length;
   if (!snapshot.agents.length) {
     $("#content").replaceChildren(
@@ -1561,14 +1645,22 @@ function renderAgents() {
               : null,
           ),
         );
+        if (canManageAgentRoster()) card.append(h("button", {
+          type: "button",
+          className: "management-secondary",
+          "data-agent-roster-id": agent.id,
+          "aria-disabled": String(Boolean(agentRosterPending || agentRosterReadback)),
+          onClick: () => changeAgentStatus(agent),
+        }, agent.active ? "Deactivate agent" : "Activate agent"));
         agentWorkloads.set(card, { active: agent.active, working, open: open.length, status, flightCount, recovery });
         return card;
       }),
     ),
   );
-  if (focusedIssue && !active.isConnected && document.activeElement === document.body) {
-    const replacement = [...content.querySelectorAll("[data-agent-issue]")]
-      .find((button) => button.dataset.agentIssue === focusedIssue);
+  if ((focusedIssue || focusedAgent) && !active.isConnected && document.activeElement === document.body) {
+    const replacement = focusedIssue
+      ? [...content.querySelectorAll("[data-agent-issue]")].find((link) => link.dataset.agentIssue === focusedIssue)
+      : [...content.querySelectorAll("[data-agent-roster-id]")].find((button) => button.dataset.agentRosterId === focusedAgent);
     (replacement || $('[data-view="agents"]'))?.focus({ preventScroll: true });
   }
 }
@@ -1581,6 +1673,7 @@ const actionNames = {
   claim_renewed: "renewed a lease",
   claim_released: "released work",
   claim_expired: "recovered an expired lease",
+  claim_invalidated: "expired a lease during an agent roster change",
   comment_added: "added a comment",
   link_added: "linked issues",
   link_removed: "removed a link",
@@ -1788,6 +1881,8 @@ function render() {
     if (!adminSession.loaded) loadAdminActivity(adminSession);
   } else if (view === "planning") {
     renderPlanning();
+  } else if (view === "agents") {
+    renderAgents();
   } else if (!snapshot.projects.length) {
     const showFirstProject = view === "board" && canManageProjects();
     const firstProjectWasFocused = document.activeElement?.id === "create-first-project";
@@ -1811,7 +1906,6 @@ function render() {
     $("#issue-count").textContent = "0";
   } else if (view === "board") renderBoard();
   else if (view === "attention") renderAttention();
-  else if (view === "agents") renderAgents();
   else renderActivity();
   updateLeases();
 }
@@ -3300,6 +3394,14 @@ $("#private-project-members-form").addEventListener("submit", (event) => {
   if (!confirm(`${grant ? "Grant" : "Revoke"} access for ${agent} ${grant ? "to" : "from"} ${scope.name}?`)) return;
   submitManagementCommand(form, { op: grant ? "project_member_grant" : "project_member_revoke", project: scope.key, agent },
     grant ? "Project access granted." : "Project access revoked.", null);
+});
+$("#register-agent-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const id = form.elements.namedItem("id").value;
+  const name = formValue(form, "name");
+  const capabilities = formValue(form, "capabilities").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  submitAgentRosterCommand({ op: "agent_register", id, name, capabilities }, `Registered @${id}.`);
 });
 $("#create-project-form").addEventListener("submit", (event) => {
   event.preventDefault();

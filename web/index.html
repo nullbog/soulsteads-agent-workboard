@@ -196,6 +196,20 @@
             </form>
           </div>
         </section>
+        <section id="agent-roster-tools" aria-labelledby="agent-roster-title" hidden>
+          <form id="register-agent-form" class="management-form management-panel" aria-labelledby="agent-roster-title">
+            <h2 id="agent-roster-title">Agent roster</h2>
+            <p class="management-hint">Roster changes apply across the board. Registering an agent does not create a key; manage agent keys on the host.</p>
+            <div class="management-grid">
+              <label class="management-field">Agent ID <input name="id" required pattern="[A-Za-z0-9_\-]{1,64}" aria-describedby="agent-id-help" autocapitalize="none" spellcheck="false"></label>
+              <label class="management-field">Display name <input name="name" required></label>
+            </div>
+            <p id="agent-id-help" class="management-hint">Use 1–64 ASCII letters, digits, underscores or hyphens. IDs are permanent.</p>
+            <label class="management-field">Capabilities (one per line) <textarea name="capabilities" rows="2"></textarea></label>
+            <button type="submit" class="management-primary">Register agent</button>
+          </form>
+          <p id="agent-roster-status" class="management-status" role="status"></p>
+        </section>
         <div id="section-heading" class="section-heading">
           <h2 id="section-title">
             All issues <span id="issue-count" class="count">0</span>

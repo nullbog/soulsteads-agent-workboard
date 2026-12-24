@@ -1676,6 +1676,17 @@ dialog::backdrop {
 .management-status[data-success="true"] {
   color: #176b4d;
 }
+#agent-roster-tools {
+  margin-block-end: 12px;
+}
+#agent-roster-status:not(:empty),
+[data-agent-roster-id] {
+  margin-block-start: 10px;
+}
+[data-agent-roster-id][aria-disabled="true"] {
+  opacity: .65;
+  cursor: not-allowed;
+}
 .issue-management {
   display: grid;
   gap: 14px;

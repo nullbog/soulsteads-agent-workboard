@@ -440,9 +440,18 @@ Assignments still require an active project member. Links cannot cross a private
 project boundary. Edits, transitions and reassignment cannot take over a leased
 issue; the operator cannot claim, release, renew or submit evidence for the worker.
 A same-named worker's submission still requires another reviewer. Closure still
-requires independent approval of the current evidence. Account/credential changes,
-agent registration/status, worker recovery, webhooks, and saved-filter management
-are not browser Operator actions.
+requires independent approval of the current evidence.
+
+The **Agents** view lets a named Board Operator register agents and change their
+active status across the board, even before the first project exists. Registering
+an agent does not grant project membership, issue keys, or let the operator act
+as that agent. Deactivation requires confirmation: it disables the agent's keys
+and expires current leases without immediately unassigning issues or changing
+their state. Reactivation restores unrevoked keys, not old leases. Normal claim
+recovery can issue a fresh lease. Existing machine and local command permissions
+are unchanged. Keys still require local administration; account/credential
+changes, direct worker recovery, webhooks, and saved-filter management remain
+outside the browser Operator allowlist.
 
 ## Quickstart options
 

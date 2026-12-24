@@ -1006,7 +1006,9 @@ impl Store {
             // A positive allowlist, not a carve-out in the machine dispatcher.
             use Command::*;
             let allowed = match &command {
-                ProjectCreate { .. }
+                AgentRegister { .. }
+                | AgentSetActive { .. }
+                | ProjectCreate { .. }
                 | ProjectMemberGrant { .. }
                 | ProjectMemberRevoke { .. }
                 | IssueCreate { .. }
@@ -1784,6 +1786,25 @@ fn execute(
         }
         AgentSetActive { id, active } => {
             let mut a: Agent = get(tx, "agents", &id)?;
+            if human.is_some() && (!active || !a.active) {
+                // A browser status change must not revive a claim when an
+                // existing key becomes usable again. Also fence claims left
+                // behind by a legacy local deactivation before re-enabling it.
+                // Keep assignment/state until ordinary expired-claim recovery.
+                // The Unix epoch is already expired for every supported clock
+                // reading; a wall-clock deadline could become live again.
+                // Retire even apparently expired leases, for the same reason.
+                const RETIRED_LEASE_EXPIRY: i64 = 0;
+                let claims = query_issues(
+                    tx,
+                    "SELECT doc FROM issues WHERE assignee=?1 AND lease_expires<>?2 ORDER BY rowid",
+                    params![id, RETIRED_LEASE_EXPIRY],
+                )?;
+                for mut issue in claims {
+                    issue.lease.as_mut().expect("selected lease").expires_at = RETIRED_LEASE_EXPIRY;
+                    save(tx, actor, &mut issue, "claim_invalidated")?;
+                }
+            }
             a.active = active;
             put(tx, "agents", &id, &a)?;
             event(tx, actor, None, "agent_active_changed", json!(a))?;

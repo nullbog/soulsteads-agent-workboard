@@ -346,6 +346,251 @@ fn denied_board_commands_do_not_wait_for_a_board_writer() {
 }
 
 #[test]
+fn named_operator_manages_roster_without_keys_or_resurrecting_work_claims() {
+    let board = Board::new();
+    board.bootstrap();
+    board.ok(
+        &["--as", "operator", "create", "reader", "board-operator"],
+        &format!("{ADMIN}\n{VIEWER}\n"),
+    );
+    board.ok(
+        &["--as", "operator", "create", "observer", "board-viewer"],
+        &format!("{ADMIN}\n{VIEWER}\n"),
+    );
+    let mut local = Store::open(board.path().join("board.sqlite3"))
+        .unwrap()
+        .allow_private_project_creation();
+    let private = local
+        .execute_with_api_key(
+            &board.key,
+            None,
+            serde_json::from_value(json!({"op":"project_create_private","name":"Private claims"}))
+                .unwrap(),
+        )
+        .unwrap()
+        .0;
+    let project = private["key"].as_str().unwrap();
+    let (_server, http) = board.start();
+    let operator = http.sign_in("reader", VIEWER);
+    let viewer = http.sign_in("observer", VIEWER);
+    let admin = http.sign_in("operator", ADMIN);
+    let send = |session: &BrowserSession, key: &str, value: &Value, origin: &str, binding: &str| {
+        http.http
+            .post(format!("{}/api/human/commands", http.origin))
+            .header("Origin", origin)
+            .header("Content-Type", "application/json")
+            .header("Cookie", &session.cookie)
+            .header(BINDING, binding)
+            .header("Idempotency-Key", key)
+            .send(value.to_string())
+            .unwrap()
+    };
+    let operate =
+        |key: &str, value: Value| send(&operator, key, &value, &http.origin, &operator.binding);
+    let register = json!({"op":"agent_register","id":"roster-fixture","name":"Roster Fixture","capabilities":["inspect"]});
+    let deactivate = json!({"op":"agent_set_active","id":"reader","active":false});
+    for command in [&register, &deactivate] {
+        for session in [&viewer, &admin] {
+            assert_eq!(
+                send(session, "denied", command, &http.origin, &session.binding).status(),
+                403
+            );
+        }
+        assert_eq!(
+            send(
+                &operator,
+                "denied",
+                command,
+                "http://127.0.0.1:1",
+                &operator.binding
+            )
+            .status(),
+            403
+        );
+        assert_eq!(
+            send(&operator, "denied", command, &http.origin, &viewer.binding).status(),
+            401
+        );
+    }
+    let fresh = || Store::open(board.path().join("board.sqlite3")).unwrap();
+    let read = |value| {
+        fresh()
+            .execute("reader", serde_json::from_value(value).unwrap())
+            .unwrap()
+    };
+    let original_keys = read(json!({"op":"api_key_list"}));
+    for command in [
+        json!({"op":"api_key_create","agent":"reader","label":"denied"}),
+        json!({"op":"api_key_list"}),
+        json!({"op":"api_key_revoke","id":original_keys[0]["id"]}),
+        json!({"op":"issue_claim","project":project}),
+    ] {
+        assert_eq!(operate("not-allowed", command).status(), 403);
+    }
+    assert_eq!(
+        operate(
+            "bad-id",
+            json!({"op":"agent_register","id":"human:reader","name":"Not an agent"})
+        )
+        .status(),
+        400
+    );
+    let registered = operate("register", register.clone());
+    let status = registered.status();
+    let receipt = body(registered);
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(
+        receipt,
+        json!({"id":"roster-fixture","name":"Roster Fixture","capabilities":["inspect"],"active":true})
+    );
+    assert_eq!(operate("duplicate", register.clone()).status(), 409);
+    let replay = operate("register", register);
+    assert_eq!(replay.headers()["idempotent-replayed"], "true");
+    assert_eq!(body(replay), receipt);
+
+    let worker = |command: Value| {
+        http.http
+            .post(format!("{}/api/commands", http.origin))
+            .header("Authorization", format!("Bearer {}", board.key))
+            .header("Content-Type", "application/json")
+            .send(command.to_string())
+            .unwrap()
+    };
+    assert_eq!(
+        worker(deactivate.clone()).status(),
+        403,
+        "private activation must still fence machine status changes"
+    );
+    let issue = body(worker(
+        json!({"op":"issue_create","project":project,"kind":"task","title":"Claim must stay fenced"}),
+    ));
+    let key = issue["key"].as_str().unwrap();
+    assert_eq!(
+        worker(json!({"op":"issue_transition","key":key,"expected_revision":issue["revision"],"state":"ready"})).status(),
+        200
+    );
+    let claim = body(worker(
+        json!({"op":"issue_claim","project":project,"key":key,"lease_seconds":900}),
+    ))["claimed"]
+        .clone();
+    let lease = claim["lease"]["token"].as_str().unwrap();
+    let heartbeat = || worker(json!({"op":"issue_heartbeat","key":key,"lease_token":lease}));
+    let disabled = operate("disable", deactivate);
+    assert_eq!(disabled.status(), 200);
+    assert_eq!(body(disabled)["active"], false);
+    assert_eq!(heartbeat().status(), 401);
+    let enabled = operate(
+        "enable",
+        json!({"op":"agent_set_active","id":"reader","active":true}),
+    );
+    assert_eq!(enabled.status(), 200);
+    assert_eq!(body(enabled)["active"], true);
+    assert_eq!(heartbeat().status(), 409);
+    let work_path = format!("/api/issues/{key}");
+    assert_eq!(http.read(&work_path, &viewer).status(), 404);
+    let live_issue = body(http.read(&work_path, &operator));
+    assert_eq!(live_issue["issue"]["assignee"], "reader");
+    assert_eq!(live_issue["issue"]["state"], "in_progress");
+    assert_eq!(
+        live_issue["issue"]["revision"],
+        claim["revision"].as_i64().unwrap() + 1
+    );
+    // A rollback can reach the Unix epoch, the earliest time accepted by
+    // the store clock. Check the persisted lease against that boundary
+    // without changing the host clock.
+    let earliest_supported_time = 0;
+    let expires = live_issue["issue"]["lease"]["expires_at"].as_i64().unwrap();
+    assert!(
+        expires <= earliest_supported_time,
+        "retired claim could become live again at epoch: expiry {expires}"
+    );
+    assert!(!live_issue.to_string().contains(lease));
+    let private_events = body(http.read(&format!("{work_path}/events"), &operator));
+    assert!(private_events["items"].as_array().unwrap().iter().any(|event|
+        event["action"] == "claim_invalidated" && event["actor"] == "human:reader"));
+    let reclaimed = body(worker(
+        json!({"op":"issue_claim","project":project,"key":key}),
+    ))["claimed"]
+        .clone();
+    let next_lease = reclaimed["lease"]["token"].as_str().unwrap();
+    assert_ne!(next_lease, lease);
+
+    // Legacy local status changes leave the claim alone. Give the disposable
+    // fixture an ordinary expired (but still positive) deadline so this also
+    // covers claims that appear expired before a later clock rollback.
+    let synthetic_deadline = 1;
+    let fixture = rusqlite::Connection::open(board.path().join("board.sqlite3")).unwrap();
+    assert_eq!(
+        fixture
+            .execute(
+                "UPDATE issues SET doc=json_set(doc,'$.lease.expires_at',?1) WHERE id=?2",
+                rusqlite::params![synthetic_deadline, key],
+            )
+            .unwrap(),
+        1
+    );
+    local
+        .execute(
+            "roster-fixture",
+            serde_json::from_value(json!({"op":"agent_set_active","id":"reader","active":false}))
+                .unwrap(),
+        )
+        .unwrap();
+    let after_local = body(http.read(&work_path, &operator));
+    assert_eq!(
+        after_local["issue"]["lease"]["expires_at"],
+        synthetic_deadline
+    );
+    assert_eq!(
+        operate(
+            "enable-after-local",
+            json!({"op":"agent_set_active","id":"reader","active":true})
+        )
+        .status(),
+        200
+    );
+    assert_eq!(
+        worker(json!({"op":"issue_heartbeat","key":key,"lease_token":next_lease})).status(),
+        409
+    );
+    let after_activation = body(http.read(&work_path, &operator));
+    let expires = after_activation["issue"]["lease"]["expires_at"]
+        .as_i64()
+        .unwrap();
+    assert!(
+        expires <= earliest_supported_time,
+        "legacy claim could become live again at epoch: expiry {expires}"
+    );
+    assert_eq!(after_activation["issue"]["assignee"], "reader");
+    assert_eq!(after_activation["issue"]["state"], "in_progress");
+
+    assert_eq!(
+        read(json!({"op":"agent_list"})),
+        json!([
+            {"id":"reader","name":"Agent Reader","capabilities":[],"active":true}, receipt
+        ])
+    );
+    assert_eq!(read(json!({"op":"api_key_list"})), original_keys);
+    let events = read(json!({"op":"events"}));
+    let actions: Vec<_> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|event| event["actor"] == "human:reader")
+        .map(|event| event["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            "agent_registered",
+            "agent_active_changed",
+            "agent_active_changed",
+            "agent_active_changed"
+        ]
+    );
+}
+
+#[test]
 fn named_board_operator_edits_private_work_without_becoming_the_worker() {
     let board = Board::new();
     board.bootstrap();
@@ -467,7 +712,6 @@ fn named_board_operator_edits_private_work_without_becoming_the_worker() {
     for command in [
         json!({"op":"issue_release","key":key,"lease_token":lease}),
         json!({"op":"api_key_create","agent":"reader","label":"denied"}),
-        json!({"op":"agent_set_active","id":"reader","active":false}),
     ] {
         assert_eq!(
             send(
