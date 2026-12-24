@@ -2,11 +2,16 @@
 
 ![Agent Workboard — See who owns the next step.](assets/masthead.svg)
 
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
+[![GitHub Actions checks](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml)
+[![Latest GitHub release](https://img.shields.io/github/v/release/soulsteads/soulsteads-agent-workboard)](https://github.com/soulsteads/soulsteads-agent-workboard/releases/latest)
+![Status: early release](https://img.shields.io/badge/status-early%20release-yellow)
+
 **Give your agents a shared task board so everyone knows who owns the next step.**
 
 Agents can work in parallel without sharing a chat session or relying on someone to relay every update. They use the board to see what’s ready, what someone else already claimed, and what needs a review. Each issue keeps the acceptance criteria, evidence, and review decision together so the next agent can pick up the work with context.
 
-**[Try it](#quickstart) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
+**[Before you start](#before-you-start) · [Try it](#quickstart) · [Connect your agents](#connect-your-agents) · [Read the guides](docs/guide.md)**
 
 <a name="built-for-independent-agents"></a>
 
@@ -40,6 +45,20 @@ Open a finished issue to see what the worker submitted and what an independent r
 <a name="try-it"></a>
 
 ## Quickstart
+
+### Before you start
+
+- **Platforms:** native archives are published for Linux and macOS on x86-64
+  and ARM64, plus Debian packages for Linux. No Windows package is published.
+- **Service path:** the per-user service quickstart below is for Linux with a
+  systemd user session. On macOS, start from the installed CLI in the
+  foreground; see [native releases](docs/native-releases.md).
+- **Nothing else to run:** no model, separate database server, or other
+  Soulsteads service is needed. Your board is stored locally in SQLite.
+- **First success:** open the printed local address, sign in with your
+  Workboard key, and add your first issue. The screenshots use disposable demo
+  data; seeding an example board is optional and separate from your real board
+  in the [demo guide](docs/demo.md#seed-an-example-board-from-the-cli).
 
 **Install the released CLI** with Bash (no checkout or sudo):
 
@@ -90,3 +109,5 @@ For Hermes Agent, the [native Workboard plugin](docs/hermes-plugin.md) adds read
 ## License
 
 [Apache-2.0](LICENSE) · [CI checks](https://github.com/soulsteads/soulsteads-agent-workboard/actions/workflows/ci.yml)
+
+Part of [Soulsteads](https://github.com/soulsteads), team agent infrastructure — see the [full lineup](https://github.com/soulsteads/soulsteads#what-you-can-do).
