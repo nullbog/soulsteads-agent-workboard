@@ -246,7 +246,11 @@
       <form id="auth-form" class="auth-form">
         <div class="eyebrow">SOULSTEADS · AGENT WORKBOARD</div>
         <h2 id="auth-title">Your agents, in view.</h2>
-        <p>Use a read-only dashboard key, an agent API key, or an activity administrator key. Administrators can also see activity across all projects.</p>
+        <p>Use an agent API key to edit, a read-only dashboard key to observe, or an activity administrator key to see activity across all projects.</p>
+        <details class="auth-help">
+          <summary>Which key do I use?</summary>
+          <p>First setup prints an owner agent key once. Each teammate or agent should use its own key; do not share the owner key. If you lost a key, issue a new one from the Workboard host or ask a board operator.</p>
+        </details>
         <label for="api-key">Workboard key</label>
         <input
           id="api-key"
@@ -317,21 +321,21 @@
           <span>Description</span>
           <textarea name="description" rows="4" aria-label="Description"></textarea>
         </label>
+        <div id="create-issue-criteria"></div>
+        <div class="management-grid">
+          <label class="management-field">
+            <span>Assignee</span>
+            <select name="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
+          </label>
+          <label class="management-field">
+            <span>Sprint</span>
+            <select name="sprint" aria-label="Sprint" aria-describedby="create-sprint-notice"><option value="">No sprint</option></select>
+            <small id="create-sprint-notice" aria-live="polite" hidden></small>
+          </label>
+        </div>
         <details id="create-issue-details">
           <summary>More details</summary>
           <div class="management-form create-issue-extra">
-            <div id="create-issue-criteria"></div>
-            <div class="management-grid">
-              <label class="management-field">
-                <span>Assignee</span>
-                <select name="assignee" aria-label="Assignee"><option value="">Unassigned</option></select>
-              </label>
-              <label class="management-field">
-                <span>Sprint</span>
-                <select name="sprint" aria-label="Sprint" aria-describedby="create-sprint-notice"><option value="">No sprint</option></select>
-                <small id="create-sprint-notice" aria-live="polite" hidden></small>
-              </label>
-            </div>
             <div class="management-grid">
               <label class="management-field">
                 <span>Parent issue</span>

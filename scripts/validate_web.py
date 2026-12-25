@@ -632,8 +632,7 @@ def validate_issue_management(browser, origin, agent_key, worker_key, related_ke
         result = cli({"op": "issue_get", "key": key})["issue"]
         assert result["review"]["submission_id"] == submission["id"]
         assert result["review"]["actor"] == "coordinator" and result["review"]["approved"]
-        issue.get_by_label("Move to", exact=True).select_option("done")
-        issue.get_by_role("button", name="Update status").click()
+        issue.get_by_role("button", name="Mark done", exact=True).click()
         expect(issue.get_by_label("Move to", exact=True)).to_have_value("backlog")
         assert cli({"op": "issue_get", "key": key})["issue"]["state"] == "done"
         # Reassignment is a coordinator override that can stop leased work.
@@ -1356,6 +1355,7 @@ def validate(binary, screenshots, chromium):
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(origin)
                 expect(page.get_by_role("heading", name="Your agents, in view.")).to_be_visible()
+                expect(page.get_by_text("Which key do I use?", exact=True)).to_be_visible()
                 page.get_by_label("Workboard key", exact=True).fill("invalid")
                 page.get_by_role("button", name="Connect to workboard").click()
                 expect(page.locator("#auth-error")).to_contain_text("invalid")

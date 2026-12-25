@@ -1113,7 +1113,7 @@ function issueHandoff(issue, blocked, now) {
     return handoff("blocked", blocked ? "Unresolved dependency" : "Blocked status", issue.assignee ? assignee : "Unassigned");
   if (issue.state === "in_review" && issue.submission) {
     const review = issue.review?.submission_id === issue.submission.id ? issue.review : null;
-    if (review?.approved) return handoff("closure", "Approved · awaiting closure", "Active board agent", canManage ? "Inspect closure" : "Open submission");
+    if (review?.approved) return handoff("closure", "Approved · awaiting closure", inactive ? "Active board agent" : assignee, canManage && !inactive ? "Mark done" : "Open submission", inactive ? inactiveAssignmentHint : "");
     if (review) return handoff("changes", "Changes requested", assignee,
       writerAgent && writerAgent.id === issue.assignee ? "Inspect requested changes" : "Open submission");
     if (issue.review) return handoff("evidence", "Review record needs verification", "Unknown", "Open submission",
@@ -1159,7 +1159,7 @@ function renderMetrics(now = Date.now() + serverOffset) {
   const blocked = issues.filter((i) => i.state === "blocked").length;
   const expired = working.filter((i) => leaseExpired(i, now)).length;
   metricsExpired = expired;
-  const busy = new Set(inFlight.map((i) => i.assignee).filter(Boolean));
+  const busy = new Set(inFlight.filter((i) => i.state === "in_progress" && i.lease).map((i) => i.assignee).filter(Boolean));
   const metrics = [
     [
       "Total issues",
@@ -2686,7 +2686,7 @@ function issueTransitionForm(issue) {
   const inactive = inactiveAssignee(issue);
   if (issue.lease) return h("p", { className: "muted prose" }, inactive ? inactiveAssignmentHint
     : "The worker controls status while a lease exists. No lease credentials are available in this workspace.");
-  const canClose = issue.review?.approved && issue.review.submission_id === issue.submission?.id;
+  const canClose = issue.state === "in_review" && issue.review?.approved && issue.review.submission_id === issue.submission?.id;
   const choices = (issueTransitions[issue.state] || []).filter((state) =>
     state !== "in_review" && (state !== "done" || (canClose && !inactive)) && (state !== "in_progress" || !inactive));
   if (!choices.length) return h("p", { className: "muted prose" }, "No state transitions are available.");
@@ -2700,7 +2700,7 @@ function issueTransitionForm(issue) {
         // Keyboard submission still fires on the focusable, aria-disabled
         // action while an unrelated draft delays readback.
         if (form.querySelector('button[aria-disabled="true"]')) return;
-        const state = formValue(form, "state");
+        const state = event.submitter?.value || formValue(form, "state");
         if (inactiveAssignee(issue) && ["in_progress", "done"].includes(state)) {
           setManagementStatus(form, inactiveAssignmentHint);
           return;
@@ -2713,6 +2713,9 @@ function issueTransitionForm(issue) {
       },
     },
     h("h4", {}, "Status"),
+    canClose && !inactive ? h("p", { className: "management-hint" }, "Independent review approved this submission. Mark it done to close the issue.") : null,
+    canClose && !inactive ? h("div", { className: "management-actions" },
+      h("button", { type: "submit", value: "done", className: "management-primary" }, "Mark done")) : null,
     managementField(
       "Move to",
       h("select", { name: "state", "aria-label": "Move to" }, ...choices.map((state) => h("option", { value: state }, stateNames[state]))),
@@ -3125,7 +3128,7 @@ function showIssueDetail(nodes, { reloadFocus, previousSubmission, preserveReadi
   const active = document.activeElement;
   const acceptedForm = active?.closest("form[data-accepted-revision]") || $("#detail-content form[data-accepted-revision]");
   const readback = acceptedForm && detail.issue.revision >= Number(acceptedForm.dataset.acceptedRevision);
-  const retiredAction = reloadFocus || (readback && acceptedForm.contains(active));
+  const retiredAction = reloadFocus || (readback && (acceptedForm.contains(active) || active === document.body));
   const reviewSubmission = reloadFocus ? previousSubmission :
     acceptedForm?.dataset.reviewSubmission || (detail.issue.state === "done" ? detail.issue.submission?.id : null);
   const reviewDecision = reviewSubmission ? nodes.find((node) => node.dataset.reviewDecision === reviewSubmission) : null;
